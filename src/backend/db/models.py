@@ -53,7 +53,7 @@ TOOL_OUTCOMES = (
     "timed_out",
     "cache_hit",
 )
-USER_ROLES = ("requester", "approver")
+USER_ROLES = ("requester", "approver", "handler")
 ORDER_STATUSES = ("pending", "paid", "refunded", "cancelled")
 SERVICE_STATUSES = ("operational", "degraded", "outage")
 TOOL_OPERATION_STATUSES = (
@@ -68,6 +68,25 @@ APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired")
 REFUND_STATUSES = ("succeeded", "failed")
 ACCESS_REQUEST_STATUSES = ("created", "approved", "rejected")
 DOWNSTREAM_TICKET_STATUSES = ("created", "resolved", "failed")
+HANDOFF_STATUSES = (
+    "unclaimed",
+    "in_progress",
+    "waiting_user",
+    "pending_confirmation",
+    "closed",
+)
+HANDOFF_EVENT_TYPES = (
+    "escalated",
+    "claimed",
+    "message",
+    "request_info",
+    "resolution_submitted",
+    "confirmed",
+    "reopened",
+)
+HANDOFF_VISIBILITIES = ("public", "internal")
+HANDOFF_OUTCOMES = ("succeeded", "reconciled", "workaround", "cannot_complete")
+HANDOFF_ACTOR_ROLES = ("requester", "handler", "system")
 
 
 def _in_list(column: str, values: tuple[str, ...]) -> str:
@@ -373,6 +392,68 @@ class EvalRunRecord(Base):
     model: Mapped[str] = mapped_column(String(200), nullable=False)
     prompt_versions: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     metrics: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+
+
+class TicketHandoffRecord(Base):
+    __tablename__ = "ticket_handoffs"
+    __table_args__ = (
+        CheckConstraint(_in_list("status", HANDOFF_STATUSES), name="handoff_status_valid"),
+        CheckConstraint(
+            "resolution_outcome IS NULL OR " + _in_list("resolution_outcome", HANDOFF_OUTCOMES),
+            name="handoff_outcome_valid",
+        ),
+        CheckConstraint("version >= 1", name="handoff_version_positive"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("tickets.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), index=True, default="unclaimed")
+    assignee_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    escalation_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    resolution_summary: Mapped[str | None] = mapped_column(String(4_000), nullable=True)
+    resolution_outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    evidence_refs: Mapped[list[dict[str, object]]] = mapped_column(JSONB, default=list)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, server_default=func.now()
+    )
+
+
+class TicketHandoffEventRecord(Base):
+    __tablename__ = "ticket_handoff_events"
+    __table_args__ = (
+        CheckConstraint(_in_list("event_type", HANDOFF_EVENT_TYPES), name="event_type_valid"),
+        CheckConstraint(_in_list("visibility", HANDOFF_VISIBILITIES), name="visibility_valid"),
+        CheckConstraint(_in_list("actor_role", HANDOFF_ACTOR_ROLES), name="actor_role_valid"),
+        UniqueConstraint("ticket_id", "idempotency_key", name="handoff_event_dedupe"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID, primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("tickets.id", ondelete="CASCADE"), index=True
+    )
+    handoff_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("ticket_handoffs.id", ondelete="CASCADE"), index=True
+    )
+    actor_id: Mapped[str] = mapped_column(String(128))
+    actor_role: Mapped[str] = mapped_column(String(16))
+    event_type: Mapped[str] = mapped_column(String(32))
+    visibility: Mapped[str] = mapped_column(String(16), default="public")
+    content: Mapped[str] = mapped_column(String(2_000))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now()
     )

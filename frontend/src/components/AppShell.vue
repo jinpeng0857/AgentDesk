@@ -70,7 +70,11 @@ function logout(): void {
         <div class="user-copy">
           <strong>{{ auth.user?.user_id || '当前账号' }}</strong
           ><small>{{
-            auth.user?.role === 'approver' ? '审批人' : '请求人'
+            auth.user?.role === 'approver'
+              ? '审批人'
+              : auth.user?.role === 'handler'
+                ? '处理人'
+                : '请求人'
           }}</small>
         </div>
         <button

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { ApiError } from '../api/client'
+import type { HandoffResolveRequest } from '../api/types'
 import { useAuthStore } from '../stores/auth'
 import { useTicketStore } from '../stores/tickets'
 import AppShell from '../components/AppShell.vue'
@@ -19,6 +21,68 @@ const newQuery = ref('')
 const submitting = ref(false)
 const submitError = ref<string | null>(null)
 const filter = ref<'all' | 'active' | 'resolved'>('all')
+const handoffScope = ref<'unclaimed' | 'mine'>('unclaimed')
+const handoffBusy = ref(false)
+const handoffNotice = ref<string | null>(null)
+const handoffError = ref<string | null>(null)
+const messageContent = ref('')
+const messageVisibility = ref<'public' | 'internal'>('public')
+const resolutionSummary = ref('')
+const resolutionOutcome = ref<HandoffResolveRequest['outcome']>('reconciled')
+const confirmComment = ref('')
+
+const isHandler = computed(() => authStore.user?.role === 'handler')
+const currentHandoff = computed(() => ticketStore.currentTicket?.handoff ?? null)
+const currentHandoffEvents = computed(
+  () => ticketStore.currentTicket?.handoff_events ?? [],
+)
+const isAssignedHandler = computed(
+  () =>
+    isHandler.value &&
+    Boolean(currentHandoff.value?.assignee_id) &&
+    currentHandoff.value?.assignee_id === authStore.user?.user_id,
+)
+const isRequesterOwner = computed(
+  () =>
+    authStore.user?.role === 'requester' &&
+    ticketStore.currentTicket?.requester_id === authStore.user?.user_id,
+)
+const visibleHandoffs = computed(() =>
+  handoffScope.value === 'unclaimed'
+    ? ticketStore.unclaimedHandoffs
+    : ticketStore.myHandoffs,
+)
+const handoffStatusLabels: Record<string, string> = {
+  unclaimed: '待认领',
+  in_progress: '处理中',
+  waiting_user: '等待用户补充',
+  pending_confirmation: '待用户确认',
+  closed: '人工已关闭',
+}
+const handoffOutcomeLabels: Record<string, string> = {
+  succeeded: '业务已完成',
+  reconciled: '已人工核对',
+  workaround: '已提供替代方案',
+  cannot_complete: '无法完成（已说明）',
+}
+const handoffEventLabels: Record<string, string> = {
+  escalated: '自动升级',
+  claimed: '处理人认领',
+  message: '消息回复',
+  request_info: '请求用户补充',
+  resolution_submitted: '提交解决说明',
+  confirmed: '用户确认关闭',
+  reopened: '用户退回处理',
+}
+const handoffErrorMessages: Record<string, string> = {
+  HANDOFF_CLAIM_CONFLICT:
+    '该工单已被其他处理人认领或状态已变更，已为您刷新最新列表。',
+  HANDOFF_VERSION_CONFLICT: '工单协作状态已被更新，已为您刷新最新内容。',
+  HANDOFF_STATE_CONFLICT: '当前协作状态不支持此操作，已为您刷新最新状态。',
+  UNVERIFIED_WRITE_CONFLICT:
+    '存在未核清的写入操作，不能标记为“业务已完成”，请核对后选择“已人工核对”或其他结果。',
+  FORBIDDEN: '当前账号无权执行此协作操作。',
+}
 const knowledgeRefs = computed(
   () => ticketStore.currentTicket?.knowledge_refs || [],
 )
@@ -64,6 +128,21 @@ const responseNotes = computed(() => {
   return '处理完成后，答复将显示在这里。'
 })
 
+function createRequestId(prefix: string): string {
+  const webCrypto = globalThis.crypto
+  if (webCrypto && typeof webCrypto.randomUUID === 'function') {
+    return `${prefix}-${webCrypto.randomUUID()}`
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function mapHandoffError(err: unknown): string {
+  if (err instanceof ApiError) {
+    return handoffErrorMessages[err.code] || err.message
+  }
+  return '协作操作失败，请稍后重试。'
+}
+
 onMounted(async () => {
   ticketStore.setApiClient(authStore.apiClient)
   await authStore.fetchMe()
@@ -71,19 +150,40 @@ onMounted(async () => {
 })
 onUnmounted(() => ticketStore.stopAllPolling())
 async function refreshTickets(): Promise<void> {
+  handoffError.value = null
   try {
-    await ticketStore.fetchTickets()
-    const ticketId =
-      ticketStore.currentTicket?.ticket_id || ticketStore.tickets[0]?.ticket_id
-    if (ticketId) await selectTicket(ticketId)
+    if (isHandler.value) {
+      await ticketStore.fetchHandoffQueues()
+      const currentId = ticketStore.currentTicket?.ticket_id
+      const fallbackId =
+        visibleHandoffs.value[0]?.ticket_id ||
+        ticketStore.myHandoffs[0]?.ticket_id ||
+        ticketStore.unclaimedHandoffs[0]?.ticket_id
+      const ticketId = currentId || fallbackId
+      if (ticketId) await selectTicket(ticketId)
+    } else {
+      await ticketStore.fetchTickets()
+      const ticketId =
+        ticketStore.currentTicket?.ticket_id || ticketStore.tickets[0]?.ticket_id
+      if (ticketId) await selectTicket(ticketId)
+    }
   } catch {
     /* The store exposes the typed API error. */
   }
 }
 async function selectTicket(ticketId: string): Promise<void> {
+  handoffError.value = null
+  handoffNotice.value = null
   try {
     await ticketStore.fetchTicket(ticketId)
     if (
+      ticketStore.currentTicket?.handoff?.has_unverified_writes &&
+      resolutionOutcome.value === 'succeeded'
+    ) {
+      resolutionOutcome.value = 'reconciled'
+    }
+    if (
+      !isHandler.value &&
       ticketStore.currentTicket &&
       ['queued', 'running', 'waiting_approval'].includes(
         ticketStore.currentTicket.status,
@@ -92,6 +192,112 @@ async function selectTicket(ticketId: string): Promise<void> {
       ticketStore.startPolling(ticketId)
   } catch {
     /* The store exposes the typed API error. */
+  }
+}
+async function handleClaim(): Promise<void> {
+  if (!ticketStore.currentTicket || !currentHandoff.value || handoffBusy.value) return
+  handoffBusy.value = true
+  handoffError.value = null
+  handoffNotice.value = null
+  try {
+    await ticketStore.claimHandoff(ticketStore.currentTicket.ticket_id, {
+      version: currentHandoff.value.version,
+      request_id: createRequestId('claim'),
+    })
+    handoffScope.value = 'mine'
+    handoffNotice.value = '已成功认领该工单。'
+    await ticketStore.fetchHandoffQueues()
+  } catch (err: unknown) {
+    handoffError.value = mapHandoffError(err)
+    if (err instanceof ApiError && err.status === 409) {
+      await refreshTickets()
+    }
+  } finally {
+    handoffBusy.value = false
+  }
+}
+async function handlePostMessage(requestUserInfo: boolean): Promise<void> {
+  if (!ticketStore.currentTicket || !currentHandoff.value || handoffBusy.value) return
+  const content = messageContent.value.trim()
+  if (!content) {
+    handoffError.value = '请输入回复内容。'
+    return
+  }
+  handoffBusy.value = true
+  handoffError.value = null
+  handoffNotice.value = null
+  try {
+    await ticketStore.postHandoffMessage(ticketStore.currentTicket.ticket_id, {
+      version: currentHandoff.value.version,
+      request_id: createRequestId(requestUserInfo ? 'reqinfo' : 'msg'),
+      content,
+      visibility: isHandler.value ? (requestUserInfo ? 'public' : messageVisibility.value) : 'public',
+      request_user_info: isHandler.value ? requestUserInfo : false,
+    })
+    messageContent.value = ''
+    handoffNotice.value = requestUserInfo ? '已向用户发起补充请求。' : '消息已发送。'
+    if (isHandler.value) await ticketStore.fetchHandoffQueues()
+  } catch (err: unknown) {
+    handoffError.value = mapHandoffError(err)
+    if (err instanceof ApiError && err.status === 409) {
+      await selectTicket(ticketStore.currentTicket.ticket_id)
+    }
+  } finally {
+    handoffBusy.value = false
+  }
+}
+async function handleSubmitResolution(): Promise<void> {
+  if (!ticketStore.currentTicket || !currentHandoff.value || handoffBusy.value) return
+  const summary = resolutionSummary.value.trim()
+  if (!summary) {
+    handoffError.value = '请填写解决说明。'
+    return
+  }
+  handoffBusy.value = true
+  handoffError.value = null
+  handoffNotice.value = null
+  try {
+    await ticketStore.resolveHandoff(ticketStore.currentTicket.ticket_id, {
+      version: currentHandoff.value.version,
+      request_id: createRequestId('resolve'),
+      summary,
+      outcome: resolutionOutcome.value,
+      evidence_refs: [],
+    })
+    resolutionSummary.value = ''
+    handoffNotice.value = '已提交解决说明，等待用户确认。'
+    await ticketStore.fetchHandoffQueues()
+  } catch (err: unknown) {
+    handoffError.value = mapHandoffError(err)
+    if (err instanceof ApiError && err.status === 409) {
+      await selectTicket(ticketStore.currentTicket.ticket_id)
+    }
+  } finally {
+    handoffBusy.value = false
+  }
+}
+async function handleConfirmDecision(decision: 'confirm' | 'reopen'): Promise<void> {
+  if (!ticketStore.currentTicket || !currentHandoff.value || handoffBusy.value) return
+  handoffBusy.value = true
+  handoffError.value = null
+  handoffNotice.value = null
+  try {
+    await ticketStore.confirmHandoff(ticketStore.currentTicket.ticket_id, {
+      version: currentHandoff.value.version,
+      request_id: createRequestId(decision),
+      decision,
+      comment: confirmComment.value.trim() || null,
+    })
+    confirmComment.value = ''
+    handoffNotice.value =
+      decision === 'confirm' ? '已确认问题解决，人工协作闭环完成。' : '已退回原处理人继续处理。'
+  } catch (err: unknown) {
+    handoffError.value = mapHandoffError(err)
+    if (err instanceof ApiError && err.status === 409) {
+      await selectTicket(ticketStore.currentTicket.ticket_id)
+    }
+  } finally {
+    handoffBusy.value = false
   }
 }
 async function handleCreateTicket(): Promise<void> {
@@ -133,7 +339,33 @@ async function handleCreateTicket(): Promise<void> {
         <UiIcon name="refresh" :size="16" />刷新
       </button></template
     >
-    <div class="ticket-overview" aria-label="当前工单列表统计">
+    <div v-if="isHandler" class="ticket-overview" aria-label="人工接管队列统计">
+      <div>
+        <span>待接管</span><strong>{{ ticketStore.unclaimedHandoffs.length }}</strong>
+      </div>
+      <div>
+        <span>我处理中</span
+        ><strong>{{
+          ticketStore.myHandoffs.filter((h) => h.handoff_status !== 'closed').length
+        }}</strong>
+      </div>
+      <div>
+        <span>待用户确认</span
+        ><strong>{{
+          ticketStore.myHandoffs.filter(
+            (h) => h.handoff_status === 'pending_confirmation',
+          ).length
+        }}</strong>
+      </div>
+      <div>
+        <span>已关闭</span
+        ><strong>{{
+          ticketStore.myHandoffs.filter((h) => h.handoff_status === 'closed').length
+        }}</strong>
+      </div>
+      <small>仅展示已升级工单，不含待审批操作</small>
+    </div>
+    <div v-else class="ticket-overview" aria-label="当前工单列表统计">
       <div>
         <span>我的工单</span><strong>{{ counts.total }}</strong>
       </div>
@@ -148,7 +380,11 @@ async function handleCreateTicket(): Promise<void> {
       </div>
       <small>基于当前账号可见工单</small>
     </div>
-    <section class="panel intake-panel" aria-labelledby="intake-heading">
+    <section
+      v-if="!isHandler"
+      class="panel intake-panel"
+      aria-labelledby="intake-heading"
+    >
       <div class="intake-intro">
         <span class="intake-icon"><UiIcon name="plus" :size="23" /></span>
         <h2 id="intake-heading">有什么需要处理？</h2>
@@ -201,64 +437,130 @@ async function handleCreateTicket(): Promise<void> {
     </div>
     <div class="split-workspace">
       <section class="panel" aria-labelledby="ticket-list-heading">
-        <div class="panel-heading">
-          <h3 id="ticket-list-heading">我的工单</h3>
-          <span class="muted mono">{{ visibleTickets.length }}</span>
-        </div>
-        <div class="ticket-filters tabs" aria-label="筛选工单">
+        <template v-if="isHandler">
+          <div class="panel-heading">
+            <h3 id="ticket-list-heading">
+              {{ handoffScope === 'unclaimed' ? '待接管队列' : '我处理中' }}
+            </h3>
+            <span class="muted mono">{{ visibleHandoffs.length }}</span>
+          </div>
+          <div class="ticket-filters tabs" aria-label="切换接管队列">
+            <button
+              v-for="tab in [
+                { key: 'unclaimed', label: '待接管' },
+                { key: 'mine', label: '我处理中' },
+              ] as const"
+              :key="tab.key"
+              :class="['tab', { active: handoffScope === tab.key }]"
+              :aria-pressed="handoffScope === tab.key"
+              @click="handoffScope = tab.key"
+            >
+              {{ tab.label }}
+            </button>
+          </div>
+          <div v-if="!visibleHandoffs.length" class="empty-state compact">
+            <UiIcon name="tickets" :size="28" />
+            <p>
+              {{
+                ticketStore.loading
+                  ? '正在加载接管队列…'
+                  : handoffScope === 'unclaimed'
+                    ? '当前没有待认领的升级工单。'
+                    : '您名下暂无处理中的工单。'
+              }}
+            </p>
+          </div>
           <button
-            v-for="tab in [
-              { key: 'all', label: '全部' },
-              { key: 'active', label: '进行中' },
-              { key: 'resolved', label: '已解决' },
-            ] as const"
-            :key="tab.key"
-            :class="['tab', { active: filter === tab.key }]"
-            :aria-pressed="filter === tab.key"
-            @click="filter = tab.key"
+            v-for="item in visibleHandoffs"
+            :key="item.ticket_id"
+            :class="[
+              'list-row',
+              {
+                selected: ticketStore.currentTicket?.ticket_id === item.ticket_id,
+              },
+            ]"
+            :aria-pressed="
+              ticketStore.currentTicket?.ticket_id === item.ticket_id
+            "
+            @click="selectTicket(item.ticket_id)"
           >
-            {{ tab.label }}
+            <div class="row-top">
+              <span class="row-title">{{
+                item.intent ? intentLabels[item.intent] : '升级工单'
+              }}</span
+              ><span class="badge escalated">{{
+                handoffStatusLabels[item.handoff_status] || item.handoff_status
+              }}</span>
+            </div>
+            <p class="handoff-row-summary">{{ item.request_summary }}</p>
+            <div class="row-meta">
+              <span class="mono">#{{ item.ticket_id.slice(0, 8) }}</span
+              ><time :datetime="item.updated_at">{{
+                formatDate(item.updated_at)
+              }}</time>
+            </div>
           </button>
-        </div>
-        <div v-if="!visibleTickets.length" class="empty-state compact">
-          <UiIcon name="tickets" :size="28" />
-          <p>
-            {{
-              ticketStore.loading
-                ? '正在加载工单…'
-                : '这里还没有工单。提交请求后即可跟进。'
-            }}
-          </p>
-        </div>
-        <button
-          v-for="item in visibleTickets"
-          :key="item.ticket_id"
-          :class="[
-            'list-row',
-            {
-              selected: ticketStore.currentTicket?.ticket_id === item.ticket_id,
-            },
-          ]"
-          :aria-pressed="
-            ticketStore.currentTicket?.ticket_id === item.ticket_id
-          "
-          @click="selectTicket(item.ticket_id)"
-        >
-          <div class="row-top">
-            <span class="row-title">{{
-              item.intent ? intentLabels[item.intent] : '等待分类'
-            }}</span
-            ><span :class="['badge', item.status]">{{
-              statusLabels[item.status]
-            }}</span>
+        </template>
+        <template v-else>
+          <div class="panel-heading">
+            <h3 id="ticket-list-heading">我的工单</h3>
+            <span class="muted mono">{{ visibleTickets.length }}</span>
           </div>
-          <div class="row-meta">
-            <span class="mono">#{{ item.ticket_id.slice(0, 8) }}</span
-            ><time :datetime="item.updated_at">{{
-              formatDate(item.updated_at)
-            }}</time>
+          <div class="ticket-filters tabs" aria-label="筛选工单">
+            <button
+              v-for="tab in [
+                { key: 'all', label: '全部' },
+                { key: 'active', label: '进行中' },
+                { key: 'resolved', label: '已解决' },
+              ] as const"
+              :key="tab.key"
+              :class="['tab', { active: filter === tab.key }]"
+              :aria-pressed="filter === tab.key"
+              @click="filter = tab.key"
+            >
+              {{ tab.label }}
+            </button>
           </div>
-        </button>
+          <div v-if="!visibleTickets.length" class="empty-state compact">
+            <UiIcon name="tickets" :size="28" />
+            <p>
+              {{
+                ticketStore.loading
+                  ? '正在加载工单…'
+                  : '这里还没有工单。提交请求后即可跟进。'
+              }}
+            </p>
+          </div>
+          <button
+            v-for="item in visibleTickets"
+            :key="item.ticket_id"
+            :class="[
+              'list-row',
+              {
+                selected: ticketStore.currentTicket?.ticket_id === item.ticket_id,
+              },
+            ]"
+            :aria-pressed="
+              ticketStore.currentTicket?.ticket_id === item.ticket_id
+            "
+            @click="selectTicket(item.ticket_id)"
+          >
+            <div class="row-top">
+              <span class="row-title">{{
+                item.intent ? intentLabels[item.intent] : '等待分类'
+              }}</span
+              ><span :class="['badge', item.status]">{{
+                statusLabels[item.status]
+              }}</span>
+            </div>
+            <div class="row-meta">
+              <span class="mono">#{{ item.ticket_id.slice(0, 8) }}</span
+              ><time :datetime="item.updated_at">{{
+                formatDate(item.updated_at)
+              }}</time>
+            </div>
+          </button>
+        </template>
       </section>
       <section
         class="panel ticket-detail"
@@ -366,6 +668,282 @@ async function handleCreateTicket(): Promise<void> {
               {{ ticketStore.currentTicket.final_response }}
             </p>
             <p v-else class="response-placeholder">{{ responseNotes }}</p>
+            <template v-if="currentHandoff">
+              <hr class="divider" />
+              <section class="handoff-card" aria-labelledby="handoff-heading">
+                <div class="section-heading">
+                  <h3 id="handoff-heading">人工交接卡</h3>
+                  <span class="badge escalated">{{
+                    handoffStatusLabels[currentHandoff.status] ||
+                    currentHandoff.status
+                  }}</span>
+                </div>
+                <div v-if="handoffError" class="error-banner" role="alert">
+                  {{ handoffError }}
+                </div>
+                <div v-if="handoffNotice" class="notice" role="status">
+                  {{ handoffNotice }}
+                </div>
+                <div
+                  v-if="currentHandoff.has_unverified_writes"
+                  class="notice warning"
+                  role="alert"
+                >
+                  存在未核清的写入操作：请核对实际状态并保留证据引用，不能标记为“业务已完成”。
+                </div>
+                <dl class="handoff-grid">
+                  <div>
+                    <dt>负责人</dt>
+                    <dd>{{ currentHandoff.assignee_id || '待认领' }}</dd>
+                  </div>
+                  <div>
+                    <dt>协作版本</dt>
+                    <dd class="mono">v{{ currentHandoff.version }}</dd>
+                  </div>
+                  <div>
+                    <dt>脱敏需求摘要</dt>
+                    <dd>{{ currentHandoff.request_summary }}</dd>
+                  </div>
+                  <div>
+                    <dt>转人工原因</dt>
+                    <dd>{{ currentHandoff.escalation_reason || '自动流程已升级' }}</dd>
+                  </div>
+                  <div>
+                    <dt>建议下一步</dt>
+                    <dd>{{ currentHandoff.suggested_next_step }}</dd>
+                  </div>
+                </dl>
+                <div v-if="currentHandoff.confirmed_facts?.length" class="handoff-list">
+                  <strong>已确认事实</strong>
+                  <ul>
+                    <li
+                      v-for="fact in currentHandoff.confirmed_facts"
+                      :key="fact"
+                    >
+                      {{ fact }}
+                    </li>
+                  </ul>
+                </div>
+                <div v-if="currentHandoff.pending_items?.length" class="handoff-list">
+                  <strong>未完成 / 待核对项</strong>
+                  <ul>
+                    <li
+                      v-for="item in currentHandoff.pending_items"
+                      :key="item"
+                    >
+                      {{ item }}
+                    </li>
+                  </ul>
+                </div>
+                <div
+                  v-if="currentHandoff.resolution_summary"
+                  class="handoff-resolution"
+                >
+                  <strong>解决说明（{{
+                    currentHandoff.resolution_outcome
+                      ? handoffOutcomeLabels[currentHandoff.resolution_outcome] ||
+                        currentHandoff.resolution_outcome
+                      : '已提交'
+                  }}）</strong>
+                  <p class="response-text">{{ currentHandoff.resolution_summary }}</p>
+                  <ul
+                    v-if="currentHandoff.evidence_refs?.length"
+                    class="handoff-evidence"
+                  >
+                    <li
+                      v-for="refItem in currentHandoff.evidence_refs"
+                      :key="refItem.ref_type + ':' + refItem.ref_id"
+                    >
+                      <span class="mono">{{ refItem.ref_type }}:{{ refItem.ref_id }}</span>
+                      — {{ refItem.summary }}
+                    </li>
+                  </ul>
+                </div>
+
+                <div
+                  v-if="isHandler && currentHandoff.status === 'unclaimed'"
+                  class="handoff-actions"
+                >
+                  <button
+                    class="button primary"
+                    type="button"
+                    :disabled="handoffBusy"
+                    @click="handleClaim"
+                  >
+                    {{ handoffBusy ? '认领中…' : '认领工单' }}
+                  </button>
+                </div>
+
+                <div
+                  v-if="
+                    isAssignedHandler &&
+                    ['in_progress', 'waiting_user'].includes(currentHandoff.status)
+                  "
+                  class="handoff-form"
+                >
+                  <label for="handler-message">协作消息 / 内部备注</label>
+                  <textarea
+                    id="handler-message"
+                    v-model="messageContent"
+                    rows="2"
+                    maxlength="2000"
+                    placeholder="输入给用户的公开回复，或仅处理人可见的内部备注…"
+                    :disabled="handoffBusy"
+                  ></textarea>
+                  <div class="handoff-form-row">
+                    <select v-model="messageVisibility" :disabled="handoffBusy">
+                      <option value="public">公开消息（用户可见）</option>
+                      <option value="internal">内部备注（仅处理人可见）</option>
+                    </select>
+                    <button
+                      class="button"
+                      type="button"
+                      :disabled="handoffBusy"
+                      @click="handlePostMessage(false)"
+                    >
+                      发送消息
+                    </button>
+                    <button
+                      v-if="currentHandoff.status === 'in_progress'"
+                      class="button"
+                      type="button"
+                      :disabled="handoffBusy"
+                      @click="handlePostMessage(true)"
+                    >
+                      请求用户补充
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  v-if="
+                    isAssignedHandler && currentHandoff.status === 'in_progress'
+                  "
+                  class="handoff-form"
+                >
+                  <label for="resolution-summary">提交解决说明</label>
+                  <textarea
+                    id="resolution-summary"
+                    v-model="resolutionSummary"
+                    rows="2"
+                    maxlength="4000"
+                    placeholder="填写核实结果、处理步骤与用户指引…"
+                    :disabled="handoffBusy"
+                  ></textarea>
+                  <div class="handoff-form-row">
+                    <select v-model="resolutionOutcome" :disabled="handoffBusy">
+                      <option
+                        value="succeeded"
+                        :disabled="currentHandoff.has_unverified_writes"
+                      >
+                        业务已完成
+                      </option>
+                      <option value="reconciled">已人工核对</option>
+                      <option value="workaround">已提供替代方案</option>
+                      <option value="cannot_complete">无法完成（已说明）</option>
+                    </select>
+                    <button
+                      class="button primary"
+                      type="button"
+                      :disabled="handoffBusy"
+                      @click="handleSubmitResolution"
+                    >
+                      提交解决说明
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  v-if="
+                    isRequesterOwner &&
+                    ['in_progress', 'waiting_user'].includes(currentHandoff.status)
+                  "
+                  class="handoff-form"
+                >
+                  <label for="requester-reply">向处理人补充信息</label>
+                  <textarea
+                    id="requester-reply"
+                    v-model="messageContent"
+                    rows="2"
+                    maxlength="2000"
+                    placeholder="补充问题细节（不会重新触发自动写操作）…"
+                    :disabled="handoffBusy"
+                  ></textarea>
+                  <div class="handoff-form-row">
+                    <button
+                      class="button primary"
+                      type="button"
+                      :disabled="handoffBusy"
+                      @click="handlePostMessage(false)"
+                    >
+                      发送补充信息
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  v-if="
+                    isRequesterOwner &&
+                    currentHandoff.status === 'pending_confirmation'
+                  "
+                  class="handoff-form"
+                >
+                  <label for="confirm-comment">确认反馈（可选）</label>
+                  <textarea
+                    id="confirm-comment"
+                    v-model="confirmComment"
+                    rows="2"
+                    maxlength="2000"
+                    placeholder="确认已解决，或说明仍未解决的原因…"
+                    :disabled="handoffBusy"
+                  ></textarea>
+                  <div class="handoff-form-row">
+                    <button
+                      class="button primary"
+                      type="button"
+                      :disabled="handoffBusy"
+                      @click="handleConfirmDecision('confirm')"
+                    >
+                      确认已解决
+                    </button>
+                    <button
+                      class="button"
+                      type="button"
+                      :disabled="handoffBusy"
+                      @click="handleConfirmDecision('reopen')"
+                    >
+                      仍未解决，退回处理
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="currentHandoffEvents.length" class="handoff-events">
+                  <strong>协作事件记录</strong>
+                  <article
+                    v-for="ev in currentHandoffEvents"
+                    :key="ev.event_id"
+                    :class="[
+                      'handoff-event',
+                      { internal: ev.visibility === 'internal' },
+                    ]"
+                  >
+                    <div class="handoff-event-meta">
+                      <span>{{ handoffEventLabels[ev.event_type] || ev.event_type }}</span>
+                      <span class="mono">{{ ev.actor_id }}</span>
+                      <span
+                        v-if="ev.visibility === 'internal'"
+                        class="badge medium"
+                        >内部备注</span
+                      >
+                      <time :datetime="ev.created_at">{{
+                        formatDate(ev.created_at)
+                      }}</time>
+                    </div>
+                    <p>{{ ev.content }}</p>
+                  </article>
+                </div>
+              </section>
+            </template>
             <template v-if="knowledgeRefs.length"
               ><hr class="divider" />
               <div class="section-heading">
@@ -624,6 +1202,90 @@ async function handleCreateTicket(): Promise<void> {
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
+}
+.handoff-row-summary {
+  margin: 6px 0 4px;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.handoff-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.handoff-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+  margin: 0;
+  font-size: 12px;
+}
+.handoff-grid dt {
+  font-size: 11px;
+  color: var(--muted);
+}
+.handoff-grid dd {
+  margin: 3px 0 0;
+}
+.handoff-list ul,
+.handoff-evidence {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.handoff-resolution {
+  padding: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.handoff-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.handoff-form label {
+  font-size: 12px;
+  font-weight: 600;
+}
+.handoff-form-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.handoff-events {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.handoff-event {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.handoff-event.internal {
+  background: #fffbeb;
+  border-color: #f5d08a;
+}
+.handoff-event-meta {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+.handoff-event p {
+  margin: 0;
+  white-space: pre-wrap;
 }
 @media (max-width: 1150px) {
   .ticket-overview {

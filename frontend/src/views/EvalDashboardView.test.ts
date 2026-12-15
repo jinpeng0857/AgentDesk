@@ -21,11 +21,13 @@ describe('EvalDashboardView', () => {
     dataset_version: '1.0.0',
     git_sha: '1234567890abcdef1234567890abcdef12345678',
     created_at: '2026-09-20T12:00:00Z',
+    source: 'database',
   }
 
   const sampleDetail: EvalRunDetailResponse = {
     ...sampleSummary,
     model: 'gpt-4o-mini',
+    relative_metrics_verified: false,
     prompt_versions: {
       supervisor: '1.0.0',
       knowledge: '1.0.0',
@@ -179,5 +181,131 @@ describe('EvalDashboardView', () => {
 
     expect(wrapper.text()).toContain('PostgreSQL connection failed')
     expect(wrapper.text()).toContain('数据库中暂无评估记录')
+  })
+
+  it('shows observational metrics, compares two runs, filters by failure category, and jumps to trace', async () => {
+    const secondSummary: EvalRunSummaryResponse = {
+      run_id: 'run-candidate-20260919-live',
+      mode: 'live',
+      dataset_version: '1.0.0',
+      git_sha: 'abcdef1234567890abcdef1234567890abcdef12',
+      created_at: '2026-09-19T12:00:00Z',
+      source: 'artifact',
+    }
+    const detailWithObs: EvalRunDetailResponse = {
+      ...sampleDetail,
+      policy_decisions_evaluated: 12,
+      policy_decision_coverage: '0.7500',
+      relative_metrics_verified: false,
+      observational_metrics: {
+        version: '1.0.0',
+        write_verification_pass_rate: '0.8000',
+        write_verification_passed_cases: 4,
+        write_verification_expected_cases: 5,
+        write_verification_unknown_cases: 1,
+        unexpected_write_cases: ['RFD-001'],
+        duplicate_write_cases: ['PWD-002'],
+        human_closure_rate: null,
+        human_closed_tickets: 0,
+        human_escalated_tickets: 0,
+        human_closure_cutoff_at: null,
+        failure_category_counts: { routing: 1 },
+        policy_decisions_evaluated: 12,
+        policy_decision_coverage: '0.7500',
+      },
+      cases: [
+        {
+          case_id: 'NET-001',
+          passed: false,
+          failure_category: 'routing',
+          expected_outcome: 'resolved',
+          actual_outcome: 'escalated',
+          expected_tools: ['search_knowledge'],
+          actual_tools: [],
+          write_verification_status: 'not_applicable',
+          ticket_id: 'ticket-trace-1',
+          error_code: null,
+        },
+        {
+          case_id: 'PWD-001',
+          passed: true,
+          failure_category: null,
+          expected_outcome: 'resolved',
+          actual_outcome: 'resolved',
+          expected_tools: ['reset_password'],
+          actual_tools: ['reset_password'],
+          write_verification_status: 'verified',
+          ticket_id: 'ticket-trace-2',
+          error_code: null,
+        },
+      ],
+    }
+
+    const fakeClient = {
+      listEvalRuns: vi.fn().mockResolvedValue([sampleSummary, secondSummary]),
+      getEvalRun: vi.fn().mockResolvedValue(detailWithObs),
+      compareEvalRuns: vi.fn().mockResolvedValue({
+        baseline_run_id: secondSummary.run_id,
+        candidate_run_id: sampleSummary.run_id,
+        comparable: true,
+        comparability_warnings: [],
+        prompt_version_differences: {},
+        label_changed_cases: [],
+        regressed_cases: [
+          {
+            case_id: 'NET-001',
+            failure_category: 'routing',
+            before_outcome: 'resolved',
+            after_outcome: 'escalated',
+            ticket_id: 'ticket-trace-1',
+          },
+        ],
+        fixed_cases: [],
+        unchanged_failed_cases: [],
+        metric_deltas: { task_success_rate: -0.1 },
+      }),
+    }
+
+    ;(useAuthStore() as unknown as { apiClient: unknown }).apiClient = fakeClient
+    const wrapper = mount(EvalDashboardView)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('决策数 12')
+    expect(wrapper.text()).toContain('75.0%')
+    expect(wrapper.text()).toContain('80.0%')
+    expect(wrapper.text()).toContain('RFD-001')
+    expect(wrapper.text()).toContain('PWD-002')
+    expect(wrapper.text()).toContain('不适用')
+
+    // Compare two runs
+    const baselineSelect = wrapper.find('select[aria-label="选择基线运行"]')
+    await baselineSelect.setValue(secondSummary.run_id)
+    const compareBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('对比差异'))
+    expect(compareBtn).toBeDefined()
+    await compareBtn!.trigger('click')
+    await flushPromises()
+
+    expect(fakeClient.compareEvalRuns).toHaveBeenCalledWith(
+      secondSummary.run_id,
+      sampleSummary.run_id,
+    )
+    expect(wrapper.text()).toContain('可完整比较')
+    expect(wrapper.text()).toContain('新增回归 1')
+
+    // Filter by failure category and jump to trace
+    const filterSelect = wrapper.find('select[aria-label="按失败类型筛选"]')
+    await filterSelect.setValue('routing')
+    await flushPromises()
+    expect(wrapper.find('.cases-section').text()).toContain('NET-001')
+    expect(wrapper.find('.cases-section').text()).not.toContain('PWD-001')
+
+    const traceBtn = wrapper.find('.cases-section .link-button')
+    await traceBtn.trigger('click')
+    expect(pushMock).toHaveBeenCalledWith({
+      name: 'traces',
+      params: { ticketId: 'ticket-trace-1' },
+    })
   })
 })

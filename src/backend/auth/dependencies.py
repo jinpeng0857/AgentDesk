@@ -52,3 +52,16 @@ def require_approver(actor: CurrentActor) -> ActorContext:
 
 ApproverActor = Annotated[ActorContext, Depends(require_approver)]
 
+
+def require_handler(actor: CurrentActor) -> ActorContext:
+    if actor.role != "handler":
+        raise ApiError(
+            status_code=403,
+            code="FORBIDDEN",
+            message="Only handlers can perform handoff actions",
+        )
+    return actor
+
+
+HandlerActor = Annotated[ActorContext, Depends(require_handler)]
+

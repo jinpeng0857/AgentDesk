@@ -28,12 +28,16 @@ const detail: TicketDetailResponse = {
     },
   ],
 }
-function installClient(ticket = detail): ApiClientLike {
+function installClient(
+  ticket = detail,
+  actor: { user_id: string; role: 'requester' | 'approver' | 'handler' } = {
+    user_id: 'alice',
+    role: 'requester',
+  },
+): ApiClientLike {
   const client: ApiClientLike = {
     login: vi.fn(),
-    getCurrentActor: vi
-      .fn()
-      .mockResolvedValue({ user_id: 'alice', role: 'requester' }),
+    getCurrentActor: vi.fn().mockResolvedValue(actor),
     createTicket: vi
       .fn()
       .mockResolvedValue({
@@ -42,16 +46,27 @@ function installClient(ticket = detail): ApiClientLike {
         status: 'queued',
       }),
     listTickets: vi.fn().mockResolvedValue([ticket]),
+    listHandoffQueue: vi.fn().mockResolvedValue([]),
     getTicket: vi.fn().mockResolvedValue(ticket),
+    claimHandoff: vi.fn().mockResolvedValue(ticket),
+    postHandoffMessage: vi.fn().mockResolvedValue(ticket),
+    resolveHandoff: vi.fn().mockResolvedValue(ticket),
+    confirmHandoff: vi.fn().mockResolvedValue(ticket),
     getTicketTrace: vi.fn(),
     listApprovals: vi.fn(),
     getApproval: vi.fn(),
     decideApproval: vi.fn(),
     listEvalRuns: vi.fn(),
     getEvalRun: vi.fn(),
+    compareEvalRuns: vi.fn(),
   }
   const auth = useAuthStore()
   auth.token = 'fake-token'
+  auth.user = actor
+  vi.spyOn(auth, 'fetchMe').mockImplementation(async () => {
+    auth.user = actor
+    return actor
+  })
   ;(auth as unknown as { apiClient: ApiClientLike }).apiClient = client
   return client
 }
@@ -118,5 +133,133 @@ describe('TicketsView', () => {
     expect(useTicketStore().activePolls.has(detail.ticket_id)).toBe(true)
     wrapper.unmount()
     expect(useTicketStore().activePolls.size).toBe(0)
+  })
+  it('renders handler queue, handoff card, and claims escalated ticket', async () => {
+    const escalatedTicket: TicketDetailResponse = {
+      ...detail,
+      status: 'escalated',
+      final_response: null,
+      knowledge_refs: [],
+      handoff: {
+        handoff_id: 'handoff-1',
+        ticket_id: detail.ticket_id,
+        status: 'unclaimed',
+        assignee_id: null,
+        version: 1,
+        request_summary: 'Password reset timed out',
+        confirmed_facts: [],
+        pending_items: ['Unverified write requires reconciliation: reset_password'],
+        escalation_reason: 'write_outcome_unknown',
+        suggested_next_step: 'Verify downstream state before submitting resolution.',
+        has_unverified_writes: true,
+        resolution_summary: null,
+        resolution_outcome: null,
+        evidence_refs: [],
+        claimed_at: null,
+        resolved_at: null,
+        closed_at: null,
+        updated_at: '2026-12-14T08:00:00Z',
+      },
+      handoff_events: [],
+    }
+    const claimedTicket: TicketDetailResponse = {
+      ...escalatedTicket,
+      handoff: {
+        ...escalatedTicket.handoff!,
+        status: 'in_progress',
+        assignee_id: 'user-handler-001',
+        version: 2,
+      },
+    }
+    const client = installClient(escalatedTicket, {
+      user_id: 'user-handler-001',
+      role: 'handler',
+    })
+    client.listHandoffQueue = vi.fn().mockImplementation(async (scope) =>
+      scope === 'unclaimed'
+        ? [
+            {
+              ticket_id: detail.ticket_id,
+              handoff_id: 'handoff-1',
+              ticket_status: 'escalated',
+              handoff_status: 'unclaimed',
+              assignee_id: null,
+              version: 1,
+              intent: 'account',
+              risk_level: 'low',
+              request_summary: 'Password reset timed out',
+              escalation_reason: 'write_outcome_unknown',
+              updated_at: '2026-12-14T08:00:00Z',
+            },
+          ]
+        : [],
+    )
+    client.claimHandoff = vi.fn().mockResolvedValue(claimedTicket)
+
+    const wrapper = mount(TicketsView)
+    await flushPromises()
+    expect(wrapper.text()).toContain('待接管队列')
+    expect(wrapper.text()).toContain('人工交接卡')
+    expect(wrapper.text()).toContain('存在未核清的写入操作')
+    const claimBtn = wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('认领工单'))
+    expect(claimBtn).toBeDefined()
+    await claimBtn!.trigger('click')
+    await flushPromises()
+    expect(client.claimHandoff).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('已成功认领该工单')
+    wrapper.unmount()
+  })
+  it('allows requester to confirm resolution on pending_confirmation handoff', async () => {
+    const pendingTicket: TicketDetailResponse = {
+      ...detail,
+      status: 'escalated',
+      final_response: null,
+      knowledge_refs: [],
+      handoff: {
+        handoff_id: 'handoff-2',
+        ticket_id: detail.ticket_id,
+        status: 'pending_confirmation',
+        assignee_id: 'user-handler-001',
+        version: 4,
+        request_summary: 'VPN issue escalated',
+        confirmed_facts: [],
+        pending_items: [],
+        escalation_reason: 'max_steps',
+        suggested_next_step: 'Wait for requester confirmation.',
+        has_unverified_writes: false,
+        resolution_summary: 'Reset VPN gateway profile.',
+        resolution_outcome: 'reconciled',
+        evidence_refs: [],
+        claimed_at: '2026-12-14T08:01:00Z',
+        resolved_at: '2026-12-14T08:05:00Z',
+        closed_at: null,
+        updated_at: '2026-12-14T08:05:00Z',
+      },
+      handoff_events: [],
+    }
+    const closedTicket: TicketDetailResponse = {
+      ...pendingTicket,
+      handoff: {
+        ...pendingTicket.handoff!,
+        status: 'closed',
+        version: 5,
+      },
+    }
+    const client = installClient(pendingTicket)
+    client.confirmHandoff = vi.fn().mockResolvedValue(closedTicket)
+
+    const wrapper = mount(TicketsView)
+    await flushPromises()
+    const confirmBtn = wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('确认已解决'))
+    expect(confirmBtn).toBeDefined()
+    await confirmBtn!.trigger('click')
+    await flushPromises()
+    expect(client.confirmHandoff).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('人工已关闭')
+    wrapper.unmount()
   })
 })

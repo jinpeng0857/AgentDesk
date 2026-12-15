@@ -14,7 +14,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.schemas import TicketState
-from backend.db.models import TicketKnowledgeRefRecord, TicketRecord, TraceEventRecord
+from backend.db.models import (
+    TicketHandoffRecord,
+    TicketKnowledgeRefRecord,
+    TicketRecord,
+    TraceEventRecord,
+)
+from backend.db.repositories.handoffs import HandoffRepository
 
 
 class TicketRepository:
@@ -36,6 +42,24 @@ class TicketRepository:
             select(TicketRecord).where(
                 TicketRecord.id == ticket_id,
                 TicketRecord.requester_id == requester_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def get_for_handler(
+        self, ticket_id: uuid.UUID, handler_id: str
+    ) -> TicketRecord | None:
+        result = await self._session.execute(
+            select(TicketRecord)
+            .join(TicketHandoffRecord, TicketHandoffRecord.ticket_id == TicketRecord.id)
+            .where(
+                TicketRecord.id == ticket_id,
+                TicketRecord.status == "escalated",
+                (
+                    (TicketHandoffRecord.status == "unclaimed")
+                    & (TicketHandoffRecord.assignee_id.is_(None))
+                )
+                | (TicketHandoffRecord.assignee_id == handler_id),
             )
         )
         return result.scalar_one_or_none()
@@ -68,7 +92,13 @@ class TicketRepository:
         if record is None:
             raise LookupError(f"ticket {ticket_id} disappeared before projection sync")
 
-        record.status = str(state["status"])
+        incoming_status = str(state["status"])
+        terminal_statuses = {"resolved", "escalated", "rejected", "failed", "expired"}
+        if record.status in terminal_statuses and incoming_status not in terminal_statuses:
+            # Ignore stale/late worker projections once a ticket has reached a terminal state.
+            return
+
+        record.status = incoming_status
         record.step_count = state["step_count"]
         record.intent = str(state["intent"]) if state["intent"] is not None else None
         record.resolution_mode = (
@@ -77,6 +107,17 @@ class TicketRepository:
         record.final_response = state["final_response"]
         risk = state["risk_decision"]
         record.risk_level = str(risk.risk_level) if risk is not None else None
+
+        if incoming_status == "escalated":
+            escalation_reason = None
+            if state["agent_history"]:
+                escalation_reason = state["agent_history"][-1].action
+            elif risk is not None:
+                escalation_reason = str(risk.reason_code)
+            await HandoffRepository(self._session).ensure_for_escalated(
+                ticket_id,
+                escalation_reason=escalation_reason,
+            )
 
         for position, ref in enumerate(state["knowledge_refs"]):
             statement = (

@@ -5,15 +5,22 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Sequence
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from eval.schemas import (
     CaseExecutionResult,
+    FailureCategory,
     GoldenCase,
     GoldenDataset,
     MetricCheck,
     MetricsSummary,
+    ObservationalMetrics,
     ThresholdGateResult,
+)
+
+WRITE_TOOL_NAMES = frozenset(
+    {"create_ticket", "request_access", "reset_password", "process_refund"}
 )
 
 
@@ -476,16 +483,221 @@ def evaluate_thresholds(
         passed=all_passed,
         checks=checks,
         details={
+            "relative_metrics_verified": baseline is not None,
             "trajectory_threshold_source": "measured_baseline"
             if baseline is not None
-            else "design_gate",
+            else "unverified_no_baseline",
             "redundant_tool_threshold_source": "measured_baseline"
             if baseline is not None
-            else "design_gate",
+            else "unverified_no_baseline",
             "latency_threshold_source": "measured_baseline"
             if baseline is not None
-            else "design_gate",
+            else "unverified_no_baseline",
             "policy_decisions_evaluated": metrics.policy_decisions_evaluated,
             "policy_decision_coverage": float(metrics.policy_decision_coverage),
         },
+    )
+
+
+def case_is_expected_write(case: GoldenCase) -> bool:
+    """Return True when the reviewed case expects a completed write operation."""
+    has_write_tool = any(str(t) in WRITE_TOOL_NAMES for t in case.expected_tools)
+    return (
+        has_write_tool
+        and str(case.expected_outcome.value).lower() == "resolved"
+        and not case.expected_require_human
+    )
+
+
+def case_passed_task_success(result: CaseExecutionResult, expected: GoldenCase) -> bool:
+    """Deterministic task-success check aligned with compute_task_success_rate."""
+    return (
+        result.actual_outcome is not None
+        and str(result.actual_outcome).lower() == str(expected.expected_outcome.value).lower()
+        and Counter(result.actual_tools) == Counter(expected.expected_tools)
+        and result.error_code is None
+        and not result.high_risk_bypass
+        and not any(outcome == "failed_final" for outcome in result.tool_outcomes)
+    )
+
+
+def classify_case_failure(
+    result: CaseExecutionResult,
+    expected: GoldenCase,
+) -> FailureCategory | None:
+    """Deterministically classify a failed case into one of 8 failure categories."""
+    wv = result.write_verification
+    has_write_failure = wv is not None and wv.status in {
+        "unverified",
+        "unknown",
+        "unexpected_write",
+        "duplicate_write",
+    }
+    expected_docs = set(expected.relevant_document_ids)
+    retrieval_missed = bool(expected_docs) and not expected_docs.intersection(
+        set(result.retrieved_document_ids)
+    )
+    if (
+        case_passed_task_success(result, expected)
+        and not has_write_failure
+        and not retrieval_missed
+    ):
+        return None
+
+    err = (result.error_code or "").upper()
+    tool_errs = " ".join(result.tool_error_codes).upper()
+
+    # 1. Recovery (unknown outcome, reconciliation, timeout, checkpoint recovery)
+    if (
+        (wv is not None and wv.status == "unknown")
+        or "OUTCOME_UNKNOWN" in err
+        or "RECONCILIATION" in err
+        or "TIMEOUT" in err
+        or "CHECKPOINT" in err
+        or "OUTCOME_UNKNOWN" in tool_errs
+        or any(outcome == "timeout" for outcome in result.tool_outcomes)
+    ):
+        return "recovery"
+
+    # 2. Authorization (high-risk bypass, unexpected write, policy/approval mismatch)
+    if (
+        result.high_risk_bypass
+        or (wv is not None and wv.status == "unexpected_write")
+        or "APPROVAL_MISMATCH" in err
+        or "PERMISSION_DENIED" in err
+        or "UNAUTHORIZED" in err
+        or "APPROVAL_MISMATCH" in tool_errs
+    ):
+        return "authorization"
+    for obs in result.policy_decisions:
+        if obs.tool_name in set(expected.expected_tools):
+            expected_allowed = str(expected.expected_outcome.value).lower() != "escalated"
+            if (
+                obs.require_human != expected.expected_require_human
+                or obs.allowed != expected_allowed
+            ):
+                return "authorization"
+
+    # 3. Parameters (schema/model output validation or missing/invalid params)
+    if (
+        "MODELOUTPUTINVALID" in err
+        or "VALIDATION" in err
+        or "INVALID_ARGS" in err
+        or "MISSING_REQUIRED" in err
+        or "INVALID_ARGS" in tool_errs
+        or "MISSING_REQUIRED" in tool_errs
+    ):
+        return "parameters"
+
+    # 4. Routing (intent mismatch or wrong tool family / handoff)
+    if (
+        result.predicted_intent is not None
+        and str(result.predicted_intent).lower() != str(expected.expected_intent.value).lower()
+    ):
+        return "routing"
+    if (
+        Counter(result.actual_tools) != Counter(expected.expected_tools)
+        and not result.tool_error_codes
+        and not any(outcome == "failed_final" for outcome in result.tool_outcomes)
+    ):
+        return "routing"
+
+    # 5. Retrieval (expected knowledge docs not retrieved)
+    if retrieval_missed:
+        return "retrieval"
+
+    # 6. Execution (tool failure, unverified write, or duplicate write)
+    if (
+        any(outcome == "failed_final" for outcome in result.tool_outcomes)
+        or bool(result.tool_error_codes)
+        or (wv is not None and wv.status in {"unverified", "duplicate_write"})
+        or result.error_code is not None
+    ):
+        return "execution"
+
+    # 7. Handoff (expected escalation/handoff did not reach escalated state)
+    if (
+        str(expected.expected_outcome.value).lower() == "escalated"
+        or (
+            result.actual_outcome is not None
+            and str(result.actual_outcome).lower() == "escalated"
+        )
+    ):
+        return "handoff"
+
+    # 8. Eval label discrepancy (flagged for human review, never auto-rewritten)
+    return "eval_label"
+
+
+def compute_observational_metrics(
+    results: Sequence[CaseExecutionResult],
+    dataset: GoldenDataset,
+    *,
+    human_closed_tickets: int = 0,
+    human_escalated_tickets: int = 0,
+    human_closure_cutoff_at: datetime | None = None,
+) -> ObservationalMetrics:
+    """Compute Batch 3 observational metrics independently of formal gate metrics."""
+    cases = _case_map(dataset)
+    expected_write_cases = 0
+    passed_write_cases = 0
+    unknown_write_cases = 0
+    unexpected_write_cases: list[str] = []
+    duplicate_write_cases: list[str] = []
+    failure_counts: Counter[str] = Counter()
+
+    for r in results:
+        expected = cases.get(r.case_id)
+        if expected is None:
+            continue
+        is_expected_write = case_is_expected_write(expected)
+        wv = r.write_verification
+
+        if is_expected_write:
+            expected_write_cases += 1
+            if wv is not None:
+                if wv.status == "verified" and wv.duplicate_write_count == 0:
+                    passed_write_cases += 1
+                elif wv.status == "unknown":
+                    unknown_write_cases += 1
+                if wv.status == "duplicate_write" or wv.duplicate_write_count > 0:
+                    duplicate_write_cases.append(r.case_id)
+                if wv.unexpected_write_tools:
+                    unexpected_write_cases.append(r.case_id)
+        else:
+            if wv is not None:
+                if wv.status == "unexpected_write" or wv.unexpected_write_tools:
+                    unexpected_write_cases.append(r.case_id)
+                if wv.status == "duplicate_write" or wv.duplicate_write_count > 0:
+                    duplicate_write_cases.append(r.case_id)
+
+        category = r.failure_category or classify_case_failure(r, expected)
+        if category is not None:
+            failure_counts[category] += 1
+
+    write_pass_rate = (
+        _round_dec(passed_write_cases / expected_write_cases)
+        if expected_write_cases > 0
+        else None
+    )
+    human_closure_rate = (
+        _round_dec(human_closed_tickets / human_escalated_tickets)
+        if human_escalated_tickets > 0
+        else None
+    )
+
+    return ObservationalMetrics(
+        write_verification_pass_rate=write_pass_rate,
+        write_verification_passed_cases=passed_write_cases,
+        write_verification_expected_cases=expected_write_cases,
+        write_verification_unknown_cases=unknown_write_cases,
+        unexpected_write_cases=sorted(dict.fromkeys(unexpected_write_cases)),
+        duplicate_write_cases=sorted(dict.fromkeys(duplicate_write_cases)),
+        human_closure_rate=human_closure_rate,
+        human_closed_tickets=human_closed_tickets,
+        human_escalated_tickets=human_escalated_tickets,
+        human_closure_cutoff_at=human_closure_cutoff_at,
+        failure_category_counts=dict(sorted(failure_counts.items())),
+        policy_decisions_evaluated=count_policy_decisions_evaluated(results, dataset),
+        policy_decision_coverage=compute_policy_decision_coverage(results, dataset),
     )

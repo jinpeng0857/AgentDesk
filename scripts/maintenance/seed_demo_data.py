@@ -35,6 +35,8 @@ DEMO_USERS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("user-requester-001", "requester", "requester-pass", "requester", True),
     ("user-requester-002", "requester2", "requester2-pass", "requester", True),
     ("user-approver-001", "approver", "approver-pass", "approver", True),
+    ("user-handler-001", "handler", "handler-pass", "handler", True),
+    ("user-handler-002", "handler2", "handler2-pass", "handler", True),
     ("user-inactive-001", "inactive", "inactive-pass", "requester", False),
 )
 

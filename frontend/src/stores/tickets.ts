@@ -2,6 +2,11 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { ApiClient, type ApiClientLike } from '../api/client'
 import type {
+  HandoffClaimRequest,
+  HandoffConfirmRequest,
+  HandoffMessageRequest,
+  HandoffQueueItemResponse,
+  HandoffResolveRequest,
   TicketDetailResponse,
   TicketStatus,
   TicketSummaryResponse,
@@ -20,6 +25,8 @@ const MAX_BACKOFF_INTERVAL_MS = 16000
 
 export const useTicketStore = defineStore('tickets', () => {
   const tickets = ref<TicketSummaryResponse[]>([])
+  const unclaimedHandoffs = ref<HandoffQueueItemResponse[]>([])
+  const myHandoffs = ref<HandoffQueueItemResponse[]>([])
   const currentTicket = ref<TicketDetailResponse | null>(null)
   const activePolls = ref<Map<string, AbortController>>(new Map())
   const loading = ref(false)
@@ -45,6 +52,64 @@ export const useTicketStore = defineStore('tickets', () => {
     } finally {
       loading.value = false
     }
+  }
+
+  async function fetchHandoffQueues(): Promise<void> {
+    loading.value = true
+    error.value = null
+    try {
+      const [unclaimed, mine] = await Promise.all([
+        client.listHandoffQueue('unclaimed'),
+        client.listHandoffQueue('mine'),
+      ])
+      unclaimedHandoffs.value = unclaimed
+      myHandoffs.value = mine
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : 'Failed to fetch handoff queues'
+      throw err
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function claimHandoff(
+    ticketId: string,
+    payload: HandoffClaimRequest,
+  ): Promise<TicketDetailResponse> {
+    error.value = null
+    const detail = await client.claimHandoff(ticketId, payload)
+    currentTicket.value = detail
+    return detail
+  }
+
+  async function postHandoffMessage(
+    ticketId: string,
+    payload: HandoffMessageRequest,
+  ): Promise<TicketDetailResponse> {
+    error.value = null
+    const detail = await client.postHandoffMessage(ticketId, payload)
+    currentTicket.value = detail
+    return detail
+  }
+
+  async function resolveHandoff(
+    ticketId: string,
+    payload: HandoffResolveRequest,
+  ): Promise<TicketDetailResponse> {
+    error.value = null
+    const detail = await client.resolveHandoff(ticketId, payload)
+    currentTicket.value = detail
+    return detail
+  }
+
+  async function confirmHandoff(
+    ticketId: string,
+    payload: HandoffConfirmRequest,
+  ): Promise<TicketDetailResponse> {
+    error.value = null
+    const detail = await client.confirmHandoff(ticketId, payload)
+    currentTicket.value = detail
+    return detail
   }
 
   async function fetchTicket(ticketId: string): Promise<TicketDetailResponse> {
@@ -187,14 +252,21 @@ export const useTicketStore = defineStore('tickets', () => {
 
   return {
     tickets,
+    unclaimedHandoffs,
+    myHandoffs,
     currentTicket,
     activePolls,
     loading,
     error,
     setApiClient,
     fetchTickets,
+    fetchHandoffQueues,
     fetchTicket,
     submitTicket,
+    claimHandoff,
+    postHandoffMessage,
+    resolveHandoff,
+    confirmHandoff,
     startPolling,
     stopPolling,
     stopAllPolling,

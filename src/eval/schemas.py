@@ -83,8 +83,40 @@ class RetrievedReference(StrictModel):
     score: float = Field(ge=0.0, le=1.0)
 
 
+FailureCategory = Literal[
+    "routing",
+    "retrieval",
+    "parameters",
+    "authorization",
+    "execution",
+    "recovery",
+    "handoff",
+    "eval_label",
+]
+
+WriteVerificationStatus = Literal[
+    "not_applicable",
+    "verified",
+    "unverified",
+    "unknown",
+    "unexpected_write",
+    "duplicate_write",
+]
+
+
+class WriteVerificationObservation(StrictModel):
+    status: WriteVerificationStatus
+    expected_write_tools: list[str] = Field(default_factory=list)
+    verified_write_tools: list[str] = Field(default_factory=list)
+    actual_write_count: int = Field(default=0, ge=0)
+    duplicate_write_count: int = Field(default=0, ge=0)
+    unexpected_write_tools: list[str] = Field(default_factory=list)
+    evidence_refs: list[str] = Field(default_factory=list)
+
+
 class CaseExecutionResult(StrictModel):
     case_id: Annotated[str, Field(pattern=r"^[A-Z]{3}-\d{3}$")]
+    ticket_id: str | None = None
     predicted_intent: Intent | str | None = None
     actual_handoffs: list[ExpectedHandoff] = Field(default_factory=list)
     actual_tools: list[str] = Field(default_factory=list)
@@ -99,8 +131,50 @@ class CaseExecutionResult(StrictModel):
     policy_decisions: list[PolicyDecisionObservation] = Field(default_factory=list)
     routing_decisions: list[RoutingDecisionObservation] = Field(default_factory=list)
     tool_error_codes: list[str] = Field(default_factory=list)
+    write_verification: WriteVerificationObservation | None = None
+    failure_category: FailureCategory | None = None
     cost_usd: Decimal = Decimal("0")
     error_code: str | None = None
+
+
+class ObservationalMetrics(StrictModel):
+    """Independent observational metrics; does not replace formal ThresholdGateResult."""
+
+    version: Literal["1.0.0"] = "1.0.0"
+    write_verification_pass_rate: Decimal | None = None
+    write_verification_passed_cases: int = Field(default=0, ge=0)
+    write_verification_expected_cases: int = Field(default=0, ge=0)
+    write_verification_unknown_cases: int = Field(default=0, ge=0)
+    unexpected_write_cases: list[str] = Field(default_factory=list)
+    duplicate_write_cases: list[str] = Field(default_factory=list)
+    human_closure_rate: Decimal | None = None
+    human_closed_tickets: int = Field(default=0, ge=0)
+    human_escalated_tickets: int = Field(default=0, ge=0)
+    human_closure_cutoff_at: AwareDatetime | None = None
+    failure_category_counts: dict[str, int] = Field(default_factory=dict)
+    policy_decisions_evaluated: int = Field(default=0, ge=0)
+    policy_decision_coverage: Decimal = Decimal("0.0000")
+
+
+class CaseRegressionItem(StrictModel):
+    case_id: str
+    failure_category: FailureCategory | None = None
+    before_outcome: str | None = None
+    after_outcome: str | None = None
+    ticket_id: str | None = None
+
+
+class RunComparisonSummary(StrictModel):
+    baseline_run_id: str
+    candidate_run_id: str
+    comparable: bool
+    comparability_warnings: list[str] = Field(default_factory=list)
+    prompt_version_differences: dict[str, str] = Field(default_factory=dict)
+    label_changed_cases: list[str] = Field(default_factory=list)
+    regressed_cases: list[CaseRegressionItem] = Field(default_factory=list)
+    fixed_cases: list[CaseRegressionItem] = Field(default_factory=list)
+    unchanged_failed_cases: list[CaseRegressionItem] = Field(default_factory=list)
+    metric_deltas: dict[str, float | None] = Field(default_factory=dict)
 
 
 class MetricsSummary(StrictModel):
@@ -186,6 +260,7 @@ class EvalArtifact(StrictModel):
     intent_match_count: int
     failure_counts: dict[str, int]
     metrics: dict[str, Any] | None = None
+    observational_metrics: ObservationalMetrics | None = None
     threshold_gate: dict[str, Any] | None = None
     comparison: ComparisonResult | None = None
     cost_usd: Annotated[

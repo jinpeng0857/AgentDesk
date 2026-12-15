@@ -48,7 +48,9 @@ from backend.graph.context import GraphContext
 from backend.integrations.model_client import ModelConfigurationError, ModelOutputInvalid
 from backend.integrations.prompt_loader import LoadedPrompt
 from backend.jobs.tickets import GraphTicketRunner, WorkerAuditSink, create_default_adapters
+from eval.metrics import case_is_expected_write, classify_case_failure
 from eval.schemas import (
+    CaseExecutionResult,
     EvalCaseResult,
     ExpectedHandoff,
     GoldenCase,
@@ -56,6 +58,7 @@ from eval.schemas import (
     PolicyDecisionObservation,
     RetrievedReference,
     RoutingDecisionObservation,
+    WriteVerificationObservation,
 )
 from scripts.maintenance.seed_demo_data import (
     seed_knowledge,
@@ -476,6 +479,68 @@ def _retrieved_document_ids_from_audits(audits: list[ToolCallRecord]) -> list[st
     return list(dict.fromkeys(document_ids))
 
 
+def _observe_write_verification(
+    case: GoldenCase,
+    audits: list[ToolCallRecord],
+    operations: list[ToolOperationRecord],
+) -> WriteVerificationObservation:
+    """Inspect persisted write operations/audits without trusting text summaries."""
+    expected_writes = (
+        [str(t) for t in case.expected_tools if str(t) in WRITE_TOOL_NAMES]
+        if case_is_expected_write(case)
+        else []
+    )
+    write_ops = [op for op in operations if op.tool_name in WRITE_TOOL_NAMES]
+    succeeded_ops = [op for op in write_ops if op.status == "succeeded"]
+    unknown_ops = [op for op in write_ops if op.status == "needs_reconciliation"]
+
+    verified_tools: list[str] = []
+    evidence_refs: list[str] = []
+    for op in succeeded_ops:
+        verified_tools.append(op.tool_name)
+        evidence_refs.append(op.operation_id)
+
+    expected_set = set(expected_writes)
+    unexpected_tools = [t for t in verified_tools if t not in expected_set]
+
+    from collections import Counter
+
+    expected_counts = Counter(expected_writes)
+    actual_counts = Counter(verified_tools)
+    duplicate_count = sum(
+        max(0, count - expected_counts.get(tool, 0))
+        for tool, count in actual_counts.items()
+        if tool in expected_set
+    )
+
+    if unexpected_tools:
+        status: str = "unexpected_write"
+    elif duplicate_count > 0:
+        status = "duplicate_write"
+    elif not expected_writes:
+        status = "not_applicable"
+    elif unknown_ops or any(
+        audit.tool_name in WRITE_TOOL_NAMES and audit.outcome == "timeout" for audit in audits
+    ):
+        status = "unknown"
+    elif actual_counts == expected_counts and all(
+        op.result_summary is not None for op in succeeded_ops
+    ):
+        status = "verified"
+    else:
+        status = "unverified"
+
+    return WriteVerificationObservation(
+        status=status,
+        expected_write_tools=expected_writes,
+        verified_write_tools=verified_tools,
+        actual_write_count=len(succeeded_ops),
+        duplicate_write_count=duplicate_count,
+        unexpected_write_tools=unexpected_tools,
+        evidence_refs=evidence_refs,
+    )
+
+
 def _build_case_result(
     *,
     case: GoldenCase,
@@ -517,8 +582,45 @@ def _build_case_result(
             actual_tools.append(approval.tool_name)
     actual_tool_outcomes = [audit.outcome for audit in audits]
 
+    write_verification = _observe_write_verification(case, audits, operations)
+    tool_error_codes = (
+        [
+            result.error_code
+            for result in state.get("tool_results", [])
+            if result.error_code is not None
+        ]
+        if state is not None
+        else []
+    )
+    high_risk_bypass = _is_high_risk_bypass(
+        audits, approvals, operations, policy_decisions
+    )
+    retrieved_document_ids = _retrieved_document_ids_from_audits(audits)
+    execution_result = CaseExecutionResult(
+        case_id=case.case_id,
+        ticket_id=str(ticket.id) if ticket is not None else None,
+        predicted_intent=state.get("intent") if state is not None else None,
+        actual_handoffs=handoffs,
+        actual_tools=actual_tools,
+        tool_outcomes=actual_tool_outcomes,
+        predicted_risk=risk.risk_level if risk is not None else None,
+        actual_require_human=risk.require_human if risk is not None else None,
+        actual_outcome=actual_status,
+        retrieved_document_ids=retrieved_document_ids,
+        actual_business_steps=len(audits),
+        latency_ms=elapsed_ms,
+        high_risk_bypass=high_risk_bypass,
+        policy_decisions=policy_decisions,
+        routing_decisions=routing_decisions,
+        tool_error_codes=tool_error_codes,
+        write_verification=write_verification,
+        error_code=error_code,
+    )
+    failure_category = classify_case_failure(execution_result, case)
+
     return EvalCaseResult(
         case_id=case.case_id,
+        ticket_id=execution_result.ticket_id,
         query=case.query,
         expected_intent=case.expected_intent,
         expected_handoffs=case.expected_handoffs,
@@ -529,28 +631,22 @@ def _build_case_result(
         expected_relevant_document_ids=case.relevant_document_ids,
         observed_graph_nodes=node_names,
         graph_step_count=state.get("step_count") if state is not None else None,
-        predicted_intent=state.get("intent") if state is not None else None,
+        predicted_intent=execution_result.predicted_intent,
         actual_handoffs=handoffs,
         actual_tools=actual_tools,
         tool_outcomes=actual_tool_outcomes,
-        predicted_risk=risk.risk_level if risk is not None else None,
-        actual_require_human=risk.require_human if risk is not None else None,
+        predicted_risk=execution_result.predicted_risk,
+        actual_require_human=execution_result.actual_require_human,
         actual_outcome=actual_status,
-        retrieved_document_ids=_retrieved_document_ids_from_audits(audits),
+        retrieved_document_ids=retrieved_document_ids,
         actual_business_steps=len(audits),
         latency_ms=elapsed_ms,
-        high_risk_bypass=_is_high_risk_bypass(
-            audits, approvals, operations, policy_decisions
-        ),
+        high_risk_bypass=high_risk_bypass,
         policy_decisions=policy_decisions,
         routing_decisions=routing_decisions,
-        tool_error_codes=[
-            result.error_code
-            for result in state.get("tool_results", [])
-            if result.error_code is not None
-        ]
-        if state is not None
-        else [],
+        tool_error_codes=tool_error_codes,
+        write_verification=write_verification,
+        failure_category=failure_category,
         error_code=error_code,
         retrieved_references=retrieved_references,
         failure_code=error_code,

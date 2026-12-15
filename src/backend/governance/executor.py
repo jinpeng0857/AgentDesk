@@ -19,6 +19,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from time import perf_counter
 from typing import Any, cast
 
@@ -77,8 +78,10 @@ ERROR_APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
 ERROR_APPROVAL_MISMATCH = "APPROVAL_MISMATCH"
 ERROR_CONCURRENT_EXECUTION = "CONCURRENT_EXECUTION"
 ERROR_TIMEOUT = "TOOL_TIMEOUT"
+ERROR_OUTCOME_UNKNOWN = "WRITE_OUTCOME_UNKNOWN"
 ERROR_EXECUTION = "TOOL_EXECUTION_FAILED"
 ERROR_INVALID_RESULT = "INVALID_TOOL_RESULT"
+STATUS_NEEDS_RECONCILIATION = "needs_reconciliation"
 MAX_TOOL_ATTEMPTS: int = 3
 
 
@@ -470,8 +473,18 @@ class WriteToolExecutor:
                     started,
                 )
 
-        if not args_hash:
-            args_hash = compute_args_hash(validated)
+        computed_args_hash = compute_args_hash(validated)
+        if args_hash and args_hash != computed_args_hash:
+            return await self._refuse(
+                request_id,
+                agent_id,
+                tool_name,
+                operation_id,
+                validated,
+                ERROR_APPROVAL_MISMATCH,
+                started,
+            )
+        args_hash = computed_args_hash
         idempotency_key = derive_idempotency_key(tool_name, operation_id or "", args_hash)
 
         # Policy & Approval check
@@ -540,7 +553,8 @@ class WriteToolExecutor:
         if self._operation_repo is not None:
             existing = await self._operation_repo.get_by_idempotency_key(idempotency_key)
             if existing is not None:
-                if getattr(existing, "status", None) == "succeeded":
+                existing_status = getattr(existing, "status", None)
+                if existing_status == "succeeded":
                     return await self._handle_cache_hit(
                         request_id=request_id,
                         agent_id=agent_id,
@@ -551,6 +565,44 @@ class WriteToolExecutor:
                         result_model=result_model,
                         started=started,
                     )
+                if existing_status == STATUS_NEEDS_RECONCILIATION:
+                    verdict, evidence = await self._verify_write_evidence(
+                        tool_name=tool_name,
+                        validated=validated,
+                        operation_id=operation_id,
+                        pre_state=None,
+                    )
+                    if verdict == "written":
+                        await self._operation_repo.record_success(
+                            idempotency_key,
+                            encrypted_result=None,
+                            result_summary=evidence,
+                        )
+                        existing = await self._operation_repo.get_by_idempotency_key(
+                            idempotency_key
+                        )
+                        return await self._handle_cache_hit(
+                            request_id=request_id,
+                            agent_id=agent_id,
+                            tool_name=tool_name,
+                            operation_id=operation_id,
+                            validated=validated,
+                            existing=existing,
+                            result_model=result_model,
+                            started=started,
+                        )
+                    if verdict == "unknown":
+                        return await self._record_unknown_outcome(
+                            request_id=request_id,
+                            agent_id=agent_id,
+                            tool_name=tool_name,
+                            operation_id=operation_id,
+                            validated=validated,
+                            idempotency_key=idempotency_key,
+                            evidence=evidence,
+                            started=started,
+                            retry_count=0,
+                        )
 
                 acquired = await self._operation_repo.acquire_lease(
                     idempotency_key, lease_holder=request_id
@@ -565,6 +617,34 @@ class WriteToolExecutor:
                         ERROR_CONCURRENT_EXECUTION,
                         started,
                     )
+                # After reclaiming a stale running lease, verify whether the prior
+                # attempt already committed before re-executing the write.
+                if existing_status == "running":
+                    verdict, evidence = await self._verify_write_evidence(
+                        tool_name=tool_name,
+                        validated=validated,
+                        operation_id=operation_id,
+                        pre_state=None,
+                    )
+                    if verdict == "written":
+                        await self._operation_repo.record_success(
+                            idempotency_key,
+                            encrypted_result=None,
+                            result_summary=evidence,
+                        )
+                        existing = await self._operation_repo.get_by_idempotency_key(
+                            idempotency_key
+                        )
+                        return await self._handle_cache_hit(
+                            request_id=request_id,
+                            agent_id=agent_id,
+                            tool_name=tool_name,
+                            operation_id=operation_id,
+                            validated=validated,
+                            existing=existing,
+                            result_model=result_model,
+                            started=started,
+                        )
             else:
                 created = await self._operation_repo.create_operation(
                     ticket_id=self._ticket_id,
@@ -602,6 +682,8 @@ class WriteToolExecutor:
                             started,
                         )
 
+        pre_state = await self._snapshot_pre_write_state(validated)
+
         # Execution
         produced: BaseModel | None = None
         last_retry_count = 0
@@ -628,6 +710,57 @@ class WriteToolExecutor:
                         retry_count=attempt_idx,
                     )
                 )
+                verdict, evidence = await self._verify_write_evidence(
+                    tool_name=tool_name,
+                    validated=validated,
+                    operation_id=operation_id,
+                    pre_state=pre_state,
+                )
+                if verdict == "written":
+                    if self._operation_repo is not None:
+                        await self._operation_repo.record_success(
+                            idempotency_key,
+                            encrypted_result=None,
+                            result_summary=evidence,
+                        )
+                    latency_ms = _elapsed_ms(started)
+                    await self._audit.record(
+                        ToolAttempt(
+                            request_id=request_id,
+                            ticket_id=self._ticket_id,
+                            trace_id=self._trace_id,
+                            operation_id=operation_id,
+                            agent_id=agent_id,
+                            tool_name=tool_name,
+                            args_summary=redact_mapping(validated.model_dump(mode="python")),
+                            result_summary=evidence,
+                            outcome=ToolOutcome.SUCCEEDED,
+                            latency_ms=latency_ms,
+                            retry_count=attempt_idx,
+                        )
+                    )
+                    return ToolResult(
+                        request_id=request_id,
+                        operation_id=operation_id,
+                        tool_name=tool_name,
+                        outcome=ToolOutcome.SUCCEEDED,
+                        data=None,
+                        error_code=None,
+                        retry_count=attempt_idx,
+                        latency_ms=latency_ms,
+                    )
+                if verdict == "unknown":
+                    return await self._record_unknown_outcome(
+                        request_id=request_id,
+                        agent_id=agent_id,
+                        tool_name=tool_name,
+                        operation_id=operation_id,
+                        validated=validated,
+                        idempotency_key=idempotency_key,
+                        evidence=evidence,
+                        started=started,
+                        retry_count=attempt_idx,
+                    )
                 if attempt_idx == MAX_TOOL_ATTEMPTS - 1:
                     if self._operation_repo is not None:
                         await self._operation_repo.record_failure(
@@ -864,6 +997,197 @@ class WriteToolExecutor:
             outcome=outcome,
             data=None,
             error_code=error_code,
+            retry_count=retry_count,
+            latency_ms=latency_ms,
+        )
+
+    async def _snapshot_pre_write_state(
+        self,
+        validated: BaseModel,
+    ) -> dict[str, object] | None:
+        """Capture pre-write business state for independent post-timeout verification."""
+        if isinstance(validated, ResetPasswordArgs):
+            return {"account_version": validated.account_version}
+        if isinstance(validated, ProcessRefundArgs):
+            try:
+                order = await self._adapters.order.query_order(
+                    QueryOrderArgs(order_id=validated.order_id)
+                )
+            except Exception:
+                return None
+            if order.found:
+                return {
+                    "order_version": order.version,
+                    "refundable_amount": order.refundable_amount,
+                }
+            return None
+        return None
+
+    async def _verify_write_evidence(
+        self,
+        *,
+        tool_name: str,
+        validated: BaseModel,
+        operation_id: str | None,
+        pre_state: dict[str, object] | None,
+    ) -> tuple[str, dict[str, object]]:
+        """Independently verify whether a timed-out or stale write actually committed.
+
+        Returns ("written" | "not_written" | "unknown", redacted_evidence_summary).
+        """
+        if isinstance(validated, ResetPasswordArgs):
+            try:
+                user = await self._adapters.user.query_user(
+                    QueryUserArgs(user_id=validated.user_id)
+                )
+            except Exception:
+                return (
+                    "unknown",
+                    {
+                        "tool_name": tool_name,
+                        "operation_id": operation_id,
+                        "reconciliation_required": True,
+                        "error": ERROR_OUTCOME_UNKNOWN,
+                    },
+                )
+            if user.version > validated.account_version:
+                return (
+                    "written",
+                    {
+                        "verified_via": "query_user",
+                        "user_id": user.user_id,
+                        "credential_version": user.version,
+                        "operation_id": operation_id,
+                    },
+                )
+            return (
+                "not_written",
+                {
+                    "verified_via": "query_user",
+                    "user_id": user.user_id,
+                    "credential_version": user.version,
+                    "operation_id": operation_id,
+                },
+            )
+
+        if isinstance(validated, ProcessRefundArgs):
+            if pre_state is None:
+                return (
+                    "unknown",
+                    {
+                        "tool_name": tool_name,
+                        "operation_id": operation_id,
+                        "reconciliation_required": True,
+                        "error": ERROR_OUTCOME_UNKNOWN,
+                    },
+                )
+            try:
+                order = await self._adapters.order.query_order(
+                    QueryOrderArgs(order_id=validated.order_id)
+                )
+            except Exception:
+                return (
+                    "unknown",
+                    {
+                        "tool_name": tool_name,
+                        "operation_id": operation_id,
+                        "reconciliation_required": True,
+                        "error": ERROR_OUTCOME_UNKNOWN,
+                    },
+                )
+            pre_version = pre_state.get("order_version")
+            pre_refundable = pre_state.get("refundable_amount")
+            if order.found and isinstance(pre_version, int) and order.version is not None:
+                if order.version > pre_version or (
+                    isinstance(pre_refundable, Decimal)
+                    and order.refundable_amount is not None
+                    and order.refundable_amount < pre_refundable
+                ):
+                    return (
+                        "written",
+                        {
+                            "verified_via": "query_order",
+                            "order_id": order.order_id,
+                            "order_version": order.version,
+                            "refundable_amount": str(order.refundable_amount),
+                            "operation_id": operation_id,
+                        },
+                    )
+                return (
+                    "not_written",
+                    {
+                        "verified_via": "query_order",
+                        "order_id": order.order_id,
+                        "order_version": order.version,
+                        "operation_id": operation_id,
+                    },
+                )
+            return (
+                "unknown",
+                {
+                    "tool_name": tool_name,
+                    "operation_id": operation_id,
+                    "reconciliation_required": True,
+                    "error": ERROR_OUTCOME_UNKNOWN,
+                },
+            )
+
+        return (
+            "unknown",
+            {
+                "tool_name": tool_name,
+                "operation_id": operation_id,
+                "reconciliation_required": True,
+                "error": ERROR_OUTCOME_UNKNOWN,
+            },
+        )
+
+    async def _record_unknown_outcome(
+        self,
+        *,
+        request_id: str,
+        agent_id: str,
+        tool_name: str,
+        operation_id: str | None,
+        validated: BaseModel,
+        idempotency_key: str,
+        evidence: dict[str, object],
+        started: float,
+        retry_count: int,
+    ) -> ToolResult:
+        """Stop automatic retries and mark operation for human reconciliation."""
+        summary = dict(evidence)
+        summary["reconciliation_required"] = True
+        summary["error"] = ERROR_OUTCOME_UNKNOWN
+        if self._operation_repo is not None:
+            await self._operation_repo.record_failure(
+                idempotency_key,
+                status=STATUS_NEEDS_RECONCILIATION,
+                result_summary=summary,
+            )
+        latency_ms = _elapsed_ms(started)
+        await self._audit.record(
+            ToolAttempt(
+                request_id=request_id,
+                ticket_id=self._ticket_id,
+                trace_id=self._trace_id,
+                operation_id=operation_id,
+                agent_id=agent_id,
+                tool_name=tool_name,
+                args_summary=redact_mapping(validated.model_dump(mode="python")),
+                result_summary=summary,
+                outcome=ToolOutcome.TIMED_OUT,
+                latency_ms=latency_ms,
+                retry_count=retry_count,
+            )
+        )
+        return ToolResult(
+            request_id=request_id,
+            operation_id=operation_id,
+            tool_name=cast(ToolName, tool_name),
+            outcome=ToolOutcome.TIMED_OUT,
+            data=None,
+            error_code=ERROR_OUTCOME_UNKNOWN,
             retry_count=retry_count,
             latency_ms=latency_ms,
         )

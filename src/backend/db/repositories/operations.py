@@ -83,6 +83,7 @@ class OperationRepository:
             update(ToolOperationRecord)
             .where(
                 ToolOperationRecord.idempotency_key == idempotency_key,
+                ToolOperationRecord.status != "succeeded",
                 (ToolOperationRecord.lease_holder.is_(None))
                 | (ToolOperationRecord.lease_expires_at < now)
                 | (ToolOperationRecord.status.in_(("pending", "failed_retryable"))),

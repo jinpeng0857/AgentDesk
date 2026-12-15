@@ -34,6 +34,7 @@ from backend.integrations.model_client import (
     OpenAICompatibleModelClient,
 )
 from backend.integrations.prompt_loader import build_system_message, load_all_prompts
+from eval.compare import build_redacted_failure_samples
 from eval.e2e import (
     DEFAULT_EVAL_DATABASE_URL,
     MAX_E2E_CONCURRENCY,
@@ -44,6 +45,7 @@ from eval.metrics import (
     compute_all_metrics,
     compute_intent_accuracy,
     compute_latency_p95_ms,
+    compute_observational_metrics,
     evaluate_thresholds,
 )
 from eval.schemas import (
@@ -481,6 +483,7 @@ async def run(args: argparse.Namespace) -> EvalArtifact:
             for result in results
         ]
         summary = compute_all_metrics(metric_results, dataset)
+        observational = compute_observational_metrics(metric_results, dataset)
         measured_baseline: MetricsSummary | None = None
         if args.compare is not None:
             baseline_data = json.loads(args.compare.read_text(encoding="utf-8"))
@@ -493,6 +496,7 @@ async def run(args: argparse.Namespace) -> EvalArtifact:
         artifact = artifact.model_copy(
             update={
                 "metrics": summary.model_dump(mode="json"),
+                "observational_metrics": observational,
                 "threshold_gate": gate.model_dump(mode="json"),
             }
         )
@@ -542,6 +546,12 @@ def main(argv: list[str] | None = None) -> int:
         help=f"maximum concurrent full-graph cases (1-{MAX_E2E_CONCURRENCY})",
     )
     parser.add_argument(
+        "--export-failures",
+        type=Path,
+        default=None,
+        help="optional path to write redacted failure samples for human dataset review",
+    )
+    parser.add_argument(
         "--update-baseline",
         action="store_true",
         help="write an additional review candidate; never modifies the official baseline",
@@ -562,6 +572,19 @@ def main(argv: list[str] | None = None) -> int:
     output = args.output or DEFAULT_CANDIDATE_DIR / f"{artifact.run_id}.json"
     _write_artifact(artifact, output)
     print(f"Wrote eval artifact: {output}")
+
+    if args.export_failures is not None:
+        failure_samples = build_redacted_failure_samples(artifact.model_dump(mode="json"))
+        args.export_failures.parent.mkdir(parents=True, exist_ok=True)
+        args.export_failures.write_text(
+            json.dumps(failure_samples, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        print(
+            f"Wrote {len(failure_samples)} redacted failure sample(s) for human review: "
+            f"{args.export_failures}"
+        )
 
     if args.update_baseline:
         candidate_path = DEFAULT_CANDIDATE_DIR / f"{artifact.run_id}-review-candidate.json"

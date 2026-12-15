@@ -41,7 +41,7 @@ class TokenResponse(ApiModel):
 
 class ActorResponse(ApiModel):
     user_id: Identifier
-    role: Literal["requester", "approver"]
+    role: Literal["requester", "approver", "handler"]
 
 
 class TicketCreateRequest(ApiModel):
@@ -70,11 +70,117 @@ class KnowledgeRefResponse(ApiModel):
     score: float = Field(ge=0.0, le=1.0)
 
 
+HandoffStatus = Literal[
+    "unclaimed",
+    "in_progress",
+    "waiting_user",
+    "pending_confirmation",
+    "closed",
+]
+HandoffOutcome = Literal["succeeded", "reconciled", "workaround", "cannot_complete"]
+HandoffVisibility = Literal["public", "internal"]
+HandoffEventType = Literal[
+    "escalated",
+    "claimed",
+    "message",
+    "request_info",
+    "resolution_submitted",
+    "confirmed",
+    "reopened",
+]
+
+
+class HandoffEvidenceRef(ApiModel):
+    ref_type: Literal["operation", "knowledge", "trace", "manual"]
+    ref_id: Identifier
+    summary: Annotated[str, Field(min_length=1, max_length=500)]
+
+
+class HandoffEventResponse(ApiModel):
+    event_id: Identifier
+    ticket_id: Identifier
+    actor_id: Identifier
+    actor_role: Literal["requester", "handler", "system"]
+    event_type: HandoffEventType
+    visibility: HandoffVisibility
+    content: Annotated[str, Field(min_length=1, max_length=2_000)]
+    created_at: AwareDatetime
+
+
+class HandoffCardResponse(ApiModel):
+    handoff_id: Identifier
+    ticket_id: Identifier
+    status: HandoffStatus
+    assignee_id: Identifier | None
+    version: int = Field(ge=1)
+    request_summary: Annotated[str, Field(min_length=1, max_length=500)]
+    confirmed_facts: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(
+        default_factory=list
+    )
+    pending_items: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(
+        default_factory=list
+    )
+    escalation_reason: Annotated[str, Field(min_length=1, max_length=500)] | None
+    suggested_next_step: Annotated[str, Field(min_length=1, max_length=500)]
+    has_unverified_writes: bool = False
+    resolution_summary: Annotated[str, Field(max_length=4_000)] | None = None
+    resolution_outcome: HandoffOutcome | None = None
+    evidence_refs: list[HandoffEvidenceRef] = Field(default_factory=list)
+    claimed_at: AwareDatetime | None = None
+    resolved_at: AwareDatetime | None = None
+    closed_at: AwareDatetime | None = None
+    updated_at: AwareDatetime
+
+
+class HandoffQueueItemResponse(ApiModel):
+    ticket_id: Identifier
+    handoff_id: Identifier
+    ticket_status: TicketStatus
+    handoff_status: HandoffStatus
+    assignee_id: Identifier | None
+    version: int = Field(ge=1)
+    intent: Intent | None
+    risk_level: RiskLevel | None
+    request_summary: Annotated[str, Field(min_length=1, max_length=500)]
+    escalation_reason: Annotated[str, Field(min_length=1, max_length=500)] | None
+    updated_at: AwareDatetime
+
+
+class HandoffClaimRequest(ApiModel):
+    version: int = Field(ge=1)
+    request_id: Identifier
+
+
+class HandoffMessageRequest(ApiModel):
+    version: int = Field(ge=1)
+    request_id: Identifier
+    content: Annotated[str, Field(min_length=1, max_length=2_000)]
+    visibility: HandoffVisibility = "public"
+    request_user_info: bool = False
+
+
+class HandoffResolveRequest(ApiModel):
+    version: int = Field(ge=1)
+    request_id: Identifier
+    summary: Annotated[str, Field(min_length=1, max_length=4_000)]
+    outcome: HandoffOutcome
+    evidence_refs: list[HandoffEvidenceRef] = Field(default_factory=list)
+
+
+class HandoffConfirmRequest(ApiModel):
+    version: int = Field(ge=1)
+    request_id: Identifier
+    decision: Literal["confirm", "reopen"]
+    comment: Annotated[str, Field(min_length=1, max_length=2_000)] | None = None
+
+
 class TicketDetailResponse(TicketSummaryResponse):
     requester_id: Identifier
     resolution_mode: Literal["automated", "fallback", "human_required"] | None
     final_response: Annotated[str, Field(max_length=4_000)] | None
     knowledge_refs: list[KnowledgeRefResponse] = Field(default_factory=list)
+    handoff: HandoffCardResponse | None = None
+    handoff_events: list[HandoffEventResponse] = Field(default_factory=list)
 
 
 class TraceEventResponse(ApiModel):
@@ -128,18 +234,78 @@ class EvalMetricResponse(ApiModel):
     unit: Annotated[str, Field(min_length=1, max_length=32)]
 
 
+class EvalObservationalMetricsResponse(ApiModel):
+    version: Annotated[str, Field(min_length=1, max_length=32)] = "1.0.0"
+    write_verification_pass_rate: Decimal | None = None
+    write_verification_passed_cases: int = Field(default=0, ge=0)
+    write_verification_expected_cases: int = Field(default=0, ge=0)
+    write_verification_unknown_cases: int = Field(default=0, ge=0)
+    unexpected_write_cases: list[str] = Field(default_factory=list)
+    duplicate_write_cases: list[str] = Field(default_factory=list)
+    human_closure_rate: Decimal | None = None
+    human_closed_tickets: int = Field(default=0, ge=0)
+    human_escalated_tickets: int = Field(default=0, ge=0)
+    human_closure_cutoff_at: AwareDatetime | None = None
+    failure_category_counts: dict[str, int] = Field(default_factory=dict)
+    policy_decisions_evaluated: int = Field(default=0, ge=0)
+    policy_decision_coverage: Decimal | None = None
+
+
+class EvalCaseSummaryResponse(ApiModel):
+    case_id: Annotated[str, Field(min_length=1, max_length=64)]
+    passed: bool
+    failure_category: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    expected_outcome: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    actual_outcome: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    expected_tools: list[str] = Field(default_factory=list)
+    actual_tools: list[str] = Field(default_factory=list)
+    write_verification_status: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    ticket_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    error_code: Annotated[str, Field(min_length=1, max_length=256)] | None = None
+
+
 class EvalRunSummaryResponse(ApiModel):
     run_id: Identifier
     mode: Literal["offline", "live"]
     dataset_version: Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$")]
     git_sha: Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
     created_at: AwareDatetime
+    stage: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+    dataset_level: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    case_count: int | None = Field(default=None, ge=0)
+    source: Literal["database", "artifact"] = "database"
 
 
 class EvalRunDetailResponse(EvalRunSummaryResponse):
     model: Annotated[str, Field(min_length=1, max_length=200)]
     prompt_versions: dict[str, Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$")]]
     metrics: list[EvalMetricResponse]
+    policy_decisions_evaluated: int | None = Field(default=None, ge=0)
+    policy_decision_coverage: Decimal | None = None
+    relative_metrics_verified: bool = False
+    observational_metrics: EvalObservationalMetricsResponse | None = None
+    cases: list[EvalCaseSummaryResponse] = Field(default_factory=list)
+
+
+class EvalCaseRegressionItemResponse(ApiModel):
+    case_id: Annotated[str, Field(min_length=1, max_length=64)]
+    failure_category: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    before_outcome: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    after_outcome: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    ticket_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+
+
+class EvalCompareResponse(ApiModel):
+    baseline_run_id: Identifier
+    candidate_run_id: Identifier
+    comparable: bool
+    comparability_warnings: list[str] = Field(default_factory=list)
+    prompt_version_differences: dict[str, str] = Field(default_factory=dict)
+    label_changed_cases: list[str] = Field(default_factory=list)
+    regressed_cases: list[EvalCaseRegressionItemResponse] = Field(default_factory=list)
+    fixed_cases: list[EvalCaseRegressionItemResponse] = Field(default_factory=list)
+    unchanged_failed_cases: list[EvalCaseRegressionItemResponse] = Field(default_factory=list)
+    metric_deltas: dict[str, float | None] = Field(default_factory=dict)
 
 
 class HealthResponse(ApiModel):

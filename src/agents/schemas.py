@@ -217,7 +217,7 @@ class AgentStep(StrictModel):
 
 class ActorContext(StrictModel):
     user_id: Identifier
-    role: Literal["requester", "approver"]
+    role: Literal["requester", "approver", "handler"]
     authenticated: bool
 
 

@@ -1,12 +1,18 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { ApiClient, type ApiClientLike, ApiError } from '../api/client'
-import type { EvalRunDetailResponse, EvalRunSummaryResponse } from '../api/types'
+import type {
+  EvalCompareResponse,
+  EvalRunDetailResponse,
+  EvalRunSummaryResponse,
+} from '../api/types'
 
 export const useEvalStore = defineStore('eval', () => {
   const runs = ref<EvalRunSummaryResponse[]>([])
   const currentRun = ref<EvalRunDetailResponse | null>(null)
+  const comparison = ref<EvalCompareResponse | null>(null)
   const loading = ref<boolean>(false)
+  const comparing = ref<boolean>(false)
   const error = ref<string | null>(null)
 
   let client: ApiClientLike = new ApiClient()
@@ -55,18 +61,50 @@ export const useEvalStore = defineStore('eval', () => {
     }
   }
 
+  async function compareRuns(
+    baselineRunId: string,
+    candidateRunId: string,
+  ): Promise<EvalCompareResponse> {
+    comparing.value = true
+    error.value = null
+    try {
+      const diff = await client.compareEvalRuns(baselineRunId, candidateRunId)
+      comparison.value = diff
+      return diff
+    } catch (err) {
+      if (err instanceof ApiError) {
+        error.value = `[${err.code}] ${err.message}`
+      } else {
+        error.value = err instanceof Error ? err.message : 'Failed to compare evaluation runs'
+      }
+      comparison.value = null
+      throw err
+    } finally {
+      comparing.value = false
+    }
+  }
+
+  function clearComparison(): void {
+    comparison.value = null
+  }
+
   function clearCurrentRun(): void {
     currentRun.value = null
+    comparison.value = null
   }
 
   return {
     runs,
     currentRun,
+    comparison,
     loading,
+    comparing,
     error,
     setApiClient,
     fetchRuns,
     fetchRun,
+    compareRuns,
+    clearComparison,
     clearCurrentRun,
   }
 })

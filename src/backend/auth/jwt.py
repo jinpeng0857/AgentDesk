@@ -19,8 +19,8 @@ from backend.config import AppSettings
 
 ALGORITHM = "HS256"
 REQUIRED_CLAIMS = ("sub", "role", "iss", "aud", "iat", "exp", "jti")
-ALLOWED_ROLES = ("requester", "approver")
-Role = Literal["requester", "approver"]
+ALLOWED_ROLES = ("requester", "approver", "handler")
+Role = Literal["requester", "approver", "handler"]
 
 
 class AuthenticationError(Exception):

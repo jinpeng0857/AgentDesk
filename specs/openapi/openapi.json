@@ -7,7 +7,8 @@
           "role": {
             "enum": [
               "requester",
-              "approver"
+              "approver",
+              "handler"
             ],
             "title": "Role",
             "type": "string"
@@ -293,6 +294,271 @@
         "title": "ErrorEnvelope",
         "type": "object"
       },
+      "EvalCaseRegressionItemResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "after_outcome": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Outcome"
+          },
+          "before_outcome": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Outcome"
+          },
+          "case_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Case Id",
+            "type": "string"
+          },
+          "failure_category": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Category"
+          },
+          "ticket_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Id"
+          }
+        },
+        "required": [
+          "case_id"
+        ],
+        "title": "EvalCaseRegressionItemResponse",
+        "type": "object"
+      },
+      "EvalCaseSummaryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "actual_outcome": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Outcome"
+          },
+          "actual_tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Actual Tools",
+            "type": "array"
+          },
+          "case_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Case Id",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "expected_outcome": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Outcome"
+          },
+          "expected_tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Expected Tools",
+            "type": "array"
+          },
+          "failure_category": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Category"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          },
+          "ticket_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Id"
+          },
+          "write_verification_status": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Write Verification Status"
+          }
+        },
+        "required": [
+          "case_id",
+          "passed"
+        ],
+        "title": "EvalCaseSummaryResponse",
+        "type": "object"
+      },
+      "EvalCompareResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline_run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Baseline Run Id",
+            "type": "string"
+          },
+          "candidate_run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Candidate Run Id",
+            "type": "string"
+          },
+          "comparability_warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Comparability Warnings",
+            "type": "array"
+          },
+          "comparable": {
+            "title": "Comparable",
+            "type": "boolean"
+          },
+          "fixed_cases": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCaseRegressionItemResponse"
+            },
+            "title": "Fixed Cases",
+            "type": "array"
+          },
+          "label_changed_cases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Label Changed Cases",
+            "type": "array"
+          },
+          "metric_deltas": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Metric Deltas",
+            "type": "object"
+          },
+          "prompt_version_differences": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Prompt Version Differences",
+            "type": "object"
+          },
+          "regressed_cases": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCaseRegressionItemResponse"
+            },
+            "title": "Regressed Cases",
+            "type": "array"
+          },
+          "unchanged_failed_cases": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCaseRegressionItemResponse"
+            },
+            "title": "Unchanged Failed Cases",
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseline_run_id",
+          "candidate_run_id",
+          "comparable"
+        ],
+        "title": "EvalCompareResponse",
+        "type": "object"
+      },
       "EvalMetricResponse": {
         "additionalProperties": false,
         "properties": {
@@ -322,13 +588,164 @@
         "title": "EvalMetricResponse",
         "type": "object"
       },
+      "EvalObservationalMetricsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "duplicate_write_cases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Duplicate Write Cases",
+            "type": "array"
+          },
+          "failure_category_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Failure Category Counts",
+            "type": "object"
+          },
+          "human_closed_tickets": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Human Closed Tickets",
+            "type": "integer"
+          },
+          "human_closure_cutoff_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Closure Cutoff At"
+          },
+          "human_closure_rate": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Closure Rate"
+          },
+          "human_escalated_tickets": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Human Escalated Tickets",
+            "type": "integer"
+          },
+          "policy_decision_coverage": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Decision Coverage"
+          },
+          "policy_decisions_evaluated": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Policy Decisions Evaluated",
+            "type": "integer"
+          },
+          "unexpected_write_cases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unexpected Write Cases",
+            "type": "array"
+          },
+          "version": {
+            "default": "1.0.0",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          },
+          "write_verification_expected_cases": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Write Verification Expected Cases",
+            "type": "integer"
+          },
+          "write_verification_pass_rate": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Write Verification Pass Rate"
+          },
+          "write_verification_passed_cases": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Write Verification Passed Cases",
+            "type": "integer"
+          },
+          "write_verification_unknown_cases": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Write Verification Unknown Cases",
+            "type": "integer"
+          }
+        },
+        "title": "EvalObservationalMetricsResponse",
+        "type": "object"
+      },
       "EvalRunDetailResponse": {
         "additionalProperties": false,
         "properties": {
+          "case_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Count"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/EvalCaseSummaryResponse"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "dataset_level": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Level"
           },
           "dataset_version": {
             "pattern": "^\\d+\\.\\d+\\.\\d+$",
@@ -361,6 +778,40 @@
             "title": "Model",
             "type": "string"
           },
+          "observational_metrics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalObservationalMetricsResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "policy_decision_coverage": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Decision Coverage"
+          },
+          "policy_decisions_evaluated": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Decisions Evaluated"
+          },
           "prompt_versions": {
             "additionalProperties": {
               "pattern": "^\\d+\\.\\d+\\.\\d+$",
@@ -369,11 +820,38 @@
             "title": "Prompt Versions",
             "type": "object"
           },
+          "relative_metrics_verified": {
+            "default": false,
+            "title": "Relative Metrics Verified",
+            "type": "boolean"
+          },
           "run_id": {
             "maxLength": 128,
             "minLength": 1,
             "title": "Run Id",
             "type": "string"
+          },
+          "source": {
+            "default": "database",
+            "enum": [
+              "database",
+              "artifact"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
           }
         },
         "required": [
@@ -392,10 +870,35 @@
       "EvalRunSummaryResponse": {
         "additionalProperties": false,
         "properties": {
+          "case_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Count"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "dataset_level": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Level"
           },
           "dataset_version": {
             "pattern": "^\\d+\\.\\d+\\.\\d+$",
@@ -420,6 +923,28 @@
             "minLength": 1,
             "title": "Run Id",
             "type": "string"
+          },
+          "source": {
+            "default": "database",
+            "enum": [
+              "database",
+              "artifact"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
           }
         },
         "required": [
@@ -443,6 +968,564 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HandoffCardResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "assignee_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee Id"
+          },
+          "claimed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claimed At"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "confirmed_facts": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Confirmed Facts",
+            "type": "array"
+          },
+          "escalation_reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Escalation Reason"
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/HandoffEvidenceRef"
+            },
+            "title": "Evidence Refs",
+            "type": "array"
+          },
+          "handoff_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Handoff Id",
+            "type": "string"
+          },
+          "has_unverified_writes": {
+            "default": false,
+            "title": "Has Unverified Writes",
+            "type": "boolean"
+          },
+          "pending_items": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Pending Items",
+            "type": "array"
+          },
+          "request_summary": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Request Summary",
+            "type": "string"
+          },
+          "resolution_outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "succeeded",
+                  "reconciled",
+                  "workaround",
+                  "cannot_complete"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution Outcome"
+          },
+          "resolution_summary": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution Summary"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "status": {
+            "enum": [
+              "unclaimed",
+              "in_progress",
+              "waiting_user",
+              "pending_confirmation",
+              "closed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "suggested_next_step": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Suggested Next Step",
+            "type": "string"
+          },
+          "ticket_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Ticket Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "handoff_id",
+          "ticket_id",
+          "status",
+          "assignee_id",
+          "version",
+          "request_summary",
+          "escalation_reason",
+          "suggested_next_step",
+          "updated_at"
+        ],
+        "title": "HandoffCardResponse",
+        "type": "object"
+      },
+      "HandoffClaimRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "request_id"
+        ],
+        "title": "HandoffClaimRequest",
+        "type": "object"
+      },
+      "HandoffConfirmRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "decision": {
+            "enum": [
+              "confirm",
+              "reopen"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "request_id",
+          "decision"
+        ],
+        "title": "HandoffConfirmRequest",
+        "type": "object"
+      },
+      "HandoffEventResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "actor_role": {
+            "enum": [
+              "requester",
+              "handler",
+              "system"
+            ],
+            "title": "Actor Role",
+            "type": "string"
+          },
+          "content": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "event_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "event_type": {
+            "enum": [
+              "escalated",
+              "claimed",
+              "message",
+              "request_info",
+              "resolution_submitted",
+              "confirmed",
+              "reopened"
+            ],
+            "title": "Event Type",
+            "type": "string"
+          },
+          "ticket_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Ticket Id",
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "public",
+              "internal"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "ticket_id",
+          "actor_id",
+          "actor_role",
+          "event_type",
+          "visibility",
+          "content",
+          "created_at"
+        ],
+        "title": "HandoffEventResponse",
+        "type": "object"
+      },
+      "HandoffEvidenceRef": {
+        "additionalProperties": false,
+        "properties": {
+          "ref_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Ref Id",
+            "type": "string"
+          },
+          "ref_type": {
+            "enum": [
+              "operation",
+              "knowledge",
+              "trace",
+              "manual"
+            ],
+            "title": "Ref Type",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref_type",
+          "ref_id",
+          "summary"
+        ],
+        "title": "HandoffEvidenceRef",
+        "type": "object"
+      },
+      "HandoffMessageRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "request_user_info": {
+            "default": false,
+            "title": "Request User Info",
+            "type": "boolean"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "visibility": {
+            "default": "public",
+            "enum": [
+              "public",
+              "internal"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "request_id",
+          "content"
+        ],
+        "title": "HandoffMessageRequest",
+        "type": "object"
+      },
+      "HandoffQueueItemResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "assignee_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee Id"
+          },
+          "escalation_reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Escalation Reason"
+          },
+          "handoff_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Handoff Id",
+            "type": "string"
+          },
+          "handoff_status": {
+            "enum": [
+              "unclaimed",
+              "in_progress",
+              "waiting_user",
+              "pending_confirmation",
+              "closed"
+            ],
+            "title": "Handoff Status",
+            "type": "string"
+          },
+          "intent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Intent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_summary": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Request Summary",
+            "type": "string"
+          },
+          "risk_level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RiskLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ticket_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Ticket Id",
+            "type": "string"
+          },
+          "ticket_status": {
+            "$ref": "#/components/schemas/TicketStatus"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticket_id",
+          "handoff_id",
+          "ticket_status",
+          "handoff_status",
+          "assignee_id",
+          "version",
+          "intent",
+          "risk_level",
+          "request_summary",
+          "escalation_reason",
+          "updated_at"
+        ],
+        "title": "HandoffQueueItemResponse",
+        "type": "object"
+      },
+      "HandoffResolveRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/HandoffEvidenceRef"
+            },
+            "title": "Evidence Refs",
+            "type": "array"
+          },
+          "outcome": {
+            "enum": [
+              "succeeded",
+              "reconciled",
+              "workaround",
+              "cannot_complete"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "request_id",
+          "summary",
+          "outcome"
+        ],
+        "title": "HandoffResolveRequest",
         "type": "object"
       },
       "HealthResponse": {
@@ -632,6 +1715,23 @@
               }
             ],
             "title": "Final Response"
+          },
+          "handoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HandoffCardResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "handoff_events": {
+            "items": {
+              "$ref": "#/components/schemas/HandoffEventResponse"
+            },
+            "title": "Handoff Events",
+            "type": "array"
           },
           "intent": {
             "anyOf": [
@@ -1230,6 +2330,61 @@
         ]
       }
     },
+    "/api/eval/compare": {
+      "get": {
+        "operationId": "compare_eval_runs_api_eval_compare_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "baseline_run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Baseline Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate_run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Candidate Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalCompareResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare Eval Runs",
+        "tags": [
+          "evaluation"
+        ]
+      }
+    },
     "/api/eval/runs": {
       "get": {
         "operationId": "list_eval_runs_api_eval_runs_get",
@@ -1391,6 +2546,77 @@
         ]
       }
     },
+    "/api/tickets/handoffs": {
+      "get": {
+        "operationId": "list_handoff_queue_api_tickets_handoffs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "unclaimed",
+              "enum": [
+                "unclaimed",
+                "mine"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/HandoffQueueItemResponse"
+                  },
+                  "title": "Response List Handoff Queue Api Tickets Handoffs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Handoff Queue",
+        "tags": [
+          "tickets"
+        ]
+      }
+    },
     "/api/tickets/{ticket_id}": {
       "get": {
         "operationId": "get_ticket_api_tickets__ticket_id__get",
@@ -1448,6 +2674,374 @@
           }
         },
         "summary": "Get Ticket",
+        "tags": [
+          "tickets"
+        ]
+      }
+    },
+    "/api/tickets/{ticket_id}/handoff/claim": {
+      "post": {
+        "operationId": "claim_handoff_api_tickets__ticket_id__handoff_claim_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketDetailResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Ticket or handoff not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "State or version conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Claim Handoff",
+        "tags": [
+          "tickets"
+        ]
+      }
+    },
+    "/api/tickets/{ticket_id}/handoff/confirm": {
+      "post": {
+        "operationId": "confirm_handoff_api_tickets__ticket_id__handoff_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketDetailResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Ticket or handoff not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "State or version conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Handoff",
+        "tags": [
+          "tickets"
+        ]
+      }
+    },
+    "/api/tickets/{ticket_id}/handoff/messages": {
+      "post": {
+        "operationId": "post_handoff_message_api_tickets__ticket_id__handoff_messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketDetailResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Ticket or handoff not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "State or version conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Handoff Message",
+        "tags": [
+          "tickets"
+        ]
+      }
+    },
+    "/api/tickets/{ticket_id}/handoff/resolve": {
+      "post": {
+        "operationId": "resolve_handoff_api_tickets__ticket_id__handoff_resolve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket_id",
+            "required": true,
+            "schema": {
+              "title": "Ticket Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketDetailResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Authentication failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Ticket or handoff not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "State or version conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resolve Handoff",
         "tags": [
           "tickets"
         ]

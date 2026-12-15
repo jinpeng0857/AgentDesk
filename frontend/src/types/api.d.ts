@@ -89,6 +89,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/eval/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Compare Eval Runs */
+        get: operations["compare_eval_runs_api_eval_compare_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/eval/runs": {
         parameters: {
             query?: never;
@@ -141,6 +158,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tickets/handoffs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Handoff Queue */
+        get: operations["list_handoff_queue_api_tickets_handoffs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tickets/{ticket_id}": {
         parameters: {
             query?: never;
@@ -152,6 +186,74 @@ export interface paths {
         get: operations["get_ticket_api_tickets__ticket_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tickets/{ticket_id}/handoff/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Claim Handoff */
+        post: operations["claim_handoff_api_tickets__ticket_id__handoff_claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tickets/{ticket_id}/handoff/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Handoff */
+        post: operations["confirm_handoff_api_tickets__ticket_id__handoff_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tickets/{ticket_id}/handoff/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Handoff Message */
+        post: operations["post_handoff_message_api_tickets__ticket_id__handoff_messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tickets/{ticket_id}/handoff/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve Handoff */
+        post: operations["resolve_handoff_api_tickets__ticket_id__handoff_resolve_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -219,7 +321,7 @@ export interface components {
              * Role
              * @enum {string}
              */
-            role: "requester" | "approver";
+            role: "requester" | "approver" | "handler";
             /** User Id */
             user_id: string;
         };
@@ -321,6 +423,69 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
         };
+        /** EvalCaseRegressionItemResponse */
+        EvalCaseRegressionItemResponse: {
+            /** After Outcome */
+            after_outcome?: string | null;
+            /** Before Outcome */
+            before_outcome?: string | null;
+            /** Case Id */
+            case_id: string;
+            /** Failure Category */
+            failure_category?: string | null;
+            /** Ticket Id */
+            ticket_id?: string | null;
+        };
+        /** EvalCaseSummaryResponse */
+        EvalCaseSummaryResponse: {
+            /** Actual Outcome */
+            actual_outcome?: string | null;
+            /** Actual Tools */
+            actual_tools?: string[];
+            /** Case Id */
+            case_id: string;
+            /** Error Code */
+            error_code?: string | null;
+            /** Expected Outcome */
+            expected_outcome?: string | null;
+            /** Expected Tools */
+            expected_tools?: string[];
+            /** Failure Category */
+            failure_category?: string | null;
+            /** Passed */
+            passed: boolean;
+            /** Ticket Id */
+            ticket_id?: string | null;
+            /** Write Verification Status */
+            write_verification_status?: string | null;
+        };
+        /** EvalCompareResponse */
+        EvalCompareResponse: {
+            /** Baseline Run Id */
+            baseline_run_id: string;
+            /** Candidate Run Id */
+            candidate_run_id: string;
+            /** Comparability Warnings */
+            comparability_warnings?: string[];
+            /** Comparable */
+            comparable: boolean;
+            /** Fixed Cases */
+            fixed_cases?: components["schemas"]["EvalCaseRegressionItemResponse"][];
+            /** Label Changed Cases */
+            label_changed_cases?: string[];
+            /** Metric Deltas */
+            metric_deltas?: {
+                [key: string]: number | null;
+            };
+            /** Prompt Version Differences */
+            prompt_version_differences?: {
+                [key: string]: string;
+            };
+            /** Regressed Cases */
+            regressed_cases?: components["schemas"]["EvalCaseRegressionItemResponse"][];
+            /** Unchanged Failed Cases */
+            unchanged_failed_cases?: components["schemas"]["EvalCaseRegressionItemResponse"][];
+        };
         /** EvalMetricResponse */
         EvalMetricResponse: {
             /** Name */
@@ -330,13 +495,73 @@ export interface components {
             /** Value */
             value: string;
         };
+        /** EvalObservationalMetricsResponse */
+        EvalObservationalMetricsResponse: {
+            /** Duplicate Write Cases */
+            duplicate_write_cases?: string[];
+            /** Failure Category Counts */
+            failure_category_counts?: {
+                [key: string]: number;
+            };
+            /**
+             * Human Closed Tickets
+             * @default 0
+             */
+            human_closed_tickets: number;
+            /** Human Closure Cutoff At */
+            human_closure_cutoff_at?: string | null;
+            /** Human Closure Rate */
+            human_closure_rate?: string | null;
+            /**
+             * Human Escalated Tickets
+             * @default 0
+             */
+            human_escalated_tickets: number;
+            /** Policy Decision Coverage */
+            policy_decision_coverage?: string | null;
+            /**
+             * Policy Decisions Evaluated
+             * @default 0
+             */
+            policy_decisions_evaluated: number;
+            /** Unexpected Write Cases */
+            unexpected_write_cases?: string[];
+            /**
+             * Version
+             * @default 1.0.0
+             */
+            version: string;
+            /**
+             * Write Verification Expected Cases
+             * @default 0
+             */
+            write_verification_expected_cases: number;
+            /** Write Verification Pass Rate */
+            write_verification_pass_rate?: string | null;
+            /**
+             * Write Verification Passed Cases
+             * @default 0
+             */
+            write_verification_passed_cases: number;
+            /**
+             * Write Verification Unknown Cases
+             * @default 0
+             */
+            write_verification_unknown_cases: number;
+        };
         /** EvalRunDetailResponse */
         EvalRunDetailResponse: {
+            /** Case Count */
+            case_count?: number | null;
+            /** Cases */
+            cases?: components["schemas"]["EvalCaseSummaryResponse"][];
             /**
              * Created At
              * Format: date-time
              */
             created_at: string;
+            /** Dataset Level */
+            dataset_level?: string | null;
             /** Dataset Version */
             dataset_version: string;
             /** Git Sha */
@@ -350,20 +575,42 @@ export interface components {
             mode: "offline" | "live";
             /** Model */
             model: string;
+            observational_metrics?: components["schemas"]["EvalObservationalMetricsResponse"] | null;
+            /** Policy Decision Coverage */
+            policy_decision_coverage?: string | null;
+            /** Policy Decisions Evaluated */
+            policy_decisions_evaluated?: number | null;
             /** Prompt Versions */
             prompt_versions: {
                 [key: string]: string;
             };
+            /**
+             * Relative Metrics Verified
+             * @default false
+             */
+            relative_metrics_verified: boolean;
             /** Run Id */
             run_id: string;
+            /**
+             * Source
+             * @default database
+             * @enum {string}
+             */
+            source: "database" | "artifact";
+            /** Stage */
+            stage?: string | null;
         };
         /** EvalRunSummaryResponse */
         EvalRunSummaryResponse: {
+            /** Case Count */
+            case_count?: number | null;
             /**
              * Created At
              * Format: date-time
              */
             created_at: string;
+            /** Dataset Level */
+            dataset_level?: string | null;
             /** Dataset Version */
             dataset_version: string;
             /** Git Sha */
@@ -375,11 +622,195 @@ export interface components {
             mode: "offline" | "live";
             /** Run Id */
             run_id: string;
+            /**
+             * Source
+             * @default database
+             * @enum {string}
+             */
+            source: "database" | "artifact";
+            /** Stage */
+            stage?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** HandoffCardResponse */
+        HandoffCardResponse: {
+            /** Assignee Id */
+            assignee_id: string | null;
+            /** Claimed At */
+            claimed_at?: string | null;
+            /** Closed At */
+            closed_at?: string | null;
+            /** Confirmed Facts */
+            confirmed_facts?: string[];
+            /** Escalation Reason */
+            escalation_reason: string | null;
+            /** Evidence Refs */
+            evidence_refs?: components["schemas"]["HandoffEvidenceRef"][];
+            /** Handoff Id */
+            handoff_id: string;
+            /**
+             * Has Unverified Writes
+             * @default false
+             */
+            has_unverified_writes: boolean;
+            /** Pending Items */
+            pending_items?: string[];
+            /** Request Summary */
+            request_summary: string;
+            /** Resolution Outcome */
+            resolution_outcome?: ("succeeded" | "reconciled" | "workaround" | "cannot_complete") | null;
+            /** Resolution Summary */
+            resolution_summary?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unclaimed" | "in_progress" | "waiting_user" | "pending_confirmation" | "closed";
+            /** Suggested Next Step */
+            suggested_next_step: string;
+            /** Ticket Id */
+            ticket_id: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
+        /** HandoffClaimRequest */
+        HandoffClaimRequest: {
+            /** Request Id */
+            request_id: string;
+            /** Version */
+            version: number;
+        };
+        /** HandoffConfirmRequest */
+        HandoffConfirmRequest: {
+            /** Comment */
+            comment?: string | null;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "confirm" | "reopen";
+            /** Request Id */
+            request_id: string;
+            /** Version */
+            version: number;
+        };
+        /** HandoffEventResponse */
+        HandoffEventResponse: {
+            /** Actor Id */
+            actor_id: string;
+            /**
+             * Actor Role
+             * @enum {string}
+             */
+            actor_role: "requester" | "handler" | "system";
+            /** Content */
+            content: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Event Id */
+            event_id: string;
+            /**
+             * Event Type
+             * @enum {string}
+             */
+            event_type: "escalated" | "claimed" | "message" | "request_info" | "resolution_submitted" | "confirmed" | "reopened";
+            /** Ticket Id */
+            ticket_id: string;
+            /**
+             * Visibility
+             * @enum {string}
+             */
+            visibility: "public" | "internal";
+        };
+        /** HandoffEvidenceRef */
+        HandoffEvidenceRef: {
+            /** Ref Id */
+            ref_id: string;
+            /**
+             * Ref Type
+             * @enum {string}
+             */
+            ref_type: "operation" | "knowledge" | "trace" | "manual";
+            /** Summary */
+            summary: string;
+        };
+        /** HandoffMessageRequest */
+        HandoffMessageRequest: {
+            /** Content */
+            content: string;
+            /** Request Id */
+            request_id: string;
+            /**
+             * Request User Info
+             * @default false
+             */
+            request_user_info: boolean;
+            /** Version */
+            version: number;
+            /**
+             * Visibility
+             * @default public
+             * @enum {string}
+             */
+            visibility: "public" | "internal";
+        };
+        /** HandoffQueueItemResponse */
+        HandoffQueueItemResponse: {
+            /** Assignee Id */
+            assignee_id: string | null;
+            /** Escalation Reason */
+            escalation_reason: string | null;
+            /** Handoff Id */
+            handoff_id: string;
+            /**
+             * Handoff Status
+             * @enum {string}
+             */
+            handoff_status: "unclaimed" | "in_progress" | "waiting_user" | "pending_confirmation" | "closed";
+            intent: components["schemas"]["Intent"] | null;
+            /** Request Summary */
+            request_summary: string;
+            risk_level: components["schemas"]["RiskLevel"] | null;
+            /** Ticket Id */
+            ticket_id: string;
+            ticket_status: components["schemas"]["TicketStatus"];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
+        /** HandoffResolveRequest */
+        HandoffResolveRequest: {
+            /** Evidence Refs */
+            evidence_refs?: components["schemas"]["HandoffEvidenceRef"][];
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "succeeded" | "reconciled" | "workaround" | "cannot_complete";
+            /** Request Id */
+            request_id: string;
+            /** Summary */
+            summary: string;
+            /** Version */
+            version: number;
         };
         /** HealthResponse */
         HealthResponse: {
@@ -450,6 +881,9 @@ export interface components {
         TicketDetailResponse: {
             /** Final Response */
             final_response: string | null;
+            handoff?: components["schemas"]["HandoffCardResponse"] | null;
+            /** Handoff Events */
+            handoff_events?: components["schemas"]["HandoffEventResponse"][];
             intent: components["schemas"]["Intent"] | null;
             /** Knowledge Refs */
             knowledge_refs?: components["schemas"]["KnowledgeRefResponse"][];
@@ -792,6 +1226,38 @@ export interface operations {
             };
         };
     };
+    compare_eval_runs_api_eval_compare_get: {
+        parameters: {
+            query: {
+                baseline_run_id: string;
+                candidate_run_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalCompareResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_eval_runs_api_eval_runs_get: {
         parameters: {
             query?: never;
@@ -923,6 +1389,55 @@ export interface operations {
             };
         };
     };
+    list_handoff_queue_api_tickets_handoffs_get: {
+        parameters: {
+            query?: {
+                scope?: "unclaimed" | "mine";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffQueueItemResponse"][];
+                };
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_ticket_api_tickets__ticket_id__get: {
         parameters: {
             query?: never;
@@ -954,6 +1469,290 @@ export interface operations {
             };
             /** @description Ticket not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    claim_handoff_api_tickets__ticket_id__handoff_claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ticket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandoffClaimRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketDetailResponse"];
+                };
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Ticket or handoff not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description State or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_handoff_api_tickets__ticket_id__handoff_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ticket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandoffConfirmRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketDetailResponse"];
+                };
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Ticket or handoff not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description State or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_handoff_message_api_tickets__ticket_id__handoff_messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ticket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandoffMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketDetailResponse"];
+                };
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Ticket or handoff not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description State or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_handoff_api_tickets__ticket_id__handoff_resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ticket_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandoffResolveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TicketDetailResponse"];
+                };
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Ticket or handoff not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description State or version conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

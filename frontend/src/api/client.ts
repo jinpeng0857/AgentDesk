@@ -11,6 +11,11 @@ import type {
   ApprovalDetailResponse,
   ApprovalSummaryResponse,
   ErrorEnvelope,
+  HandoffClaimRequest,
+  HandoffConfirmRequest,
+  HandoffMessageRequest,
+  HandoffQueueItemResponse,
+  HandoffResolveRequest,
   LoginRequest,
   TicketAcceptedResponse,
   TicketCreateRequest,
@@ -20,6 +25,7 @@ import type {
   TraceEventResponse,
   EvalRunSummaryResponse,
   EvalRunDetailResponse,
+  EvalCompareResponse,
 } from './types'
 
 export class ApiError extends Error {
@@ -39,7 +45,12 @@ export interface ApiClientLike {
   getCurrentActor(): Promise<ActorResponse>
   createTicket(data: TicketCreateRequest): Promise<TicketAcceptedResponse>
   listTickets(): Promise<TicketSummaryResponse[]>
+  listHandoffQueue(scope?: 'unclaimed' | 'mine'): Promise<HandoffQueueItemResponse[]>
   getTicket(ticketId: string, signal?: AbortSignal): Promise<TicketDetailResponse>
+  claimHandoff(ticketId: string, payload: HandoffClaimRequest): Promise<TicketDetailResponse>
+  postHandoffMessage(ticketId: string, payload: HandoffMessageRequest): Promise<TicketDetailResponse>
+  resolveHandoff(ticketId: string, payload: HandoffResolveRequest): Promise<TicketDetailResponse>
+  confirmHandoff(ticketId: string, payload: HandoffConfirmRequest): Promise<TicketDetailResponse>
   getTicketTrace(ticketId: string): Promise<TraceEventResponse[]>
   listApprovals(status?: string): Promise<ApprovalSummaryResponse[]>
   getApproval(approvalId: string): Promise<ApprovalDetailResponse>
@@ -49,6 +60,7 @@ export interface ApiClientLike {
   ): Promise<ApprovalDecisionResponse>
   listEvalRuns(): Promise<EvalRunSummaryResponse[]>
   getEvalRun(runId: string): Promise<EvalRunDetailResponse>
+  compareEvalRuns(baselineRunId: string, candidateRunId: string): Promise<EvalCompareResponse>
 }
 
 export class ApiClient implements ApiClientLike {
@@ -126,10 +138,59 @@ export class ApiClient implements ApiClientLike {
     })
   }
 
+  async listHandoffQueue(
+    scope: 'unclaimed' | 'mine' = 'unclaimed',
+  ): Promise<HandoffQueueItemResponse[]> {
+    return this.request<HandoffQueueItemResponse[]>(
+      `/api/tickets/handoffs?scope=${encodeURIComponent(scope)}`,
+      { method: 'GET' },
+    )
+  }
+
   async getTicket(ticketId: string, signal?: AbortSignal): Promise<TicketDetailResponse> {
     return this.request<TicketDetailResponse>(`/api/tickets/${ticketId}`, {
       method: 'GET',
       signal,
+    })
+  }
+
+  async claimHandoff(
+    ticketId: string,
+    payload: HandoffClaimRequest,
+  ): Promise<TicketDetailResponse> {
+    return this.request<TicketDetailResponse>(`/api/tickets/${ticketId}/handoff/claim`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async postHandoffMessage(
+    ticketId: string,
+    payload: HandoffMessageRequest,
+  ): Promise<TicketDetailResponse> {
+    return this.request<TicketDetailResponse>(`/api/tickets/${ticketId}/handoff/messages`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async resolveHandoff(
+    ticketId: string,
+    payload: HandoffResolveRequest,
+  ): Promise<TicketDetailResponse> {
+    return this.request<TicketDetailResponse>(`/api/tickets/${ticketId}/handoff/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async confirmHandoff(
+    ticketId: string,
+    payload: HandoffConfirmRequest,
+  ): Promise<TicketDetailResponse> {
+    return this.request<TicketDetailResponse>(`/api/tickets/${ticketId}/handoff/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     })
   }
 
@@ -170,6 +231,19 @@ export class ApiClient implements ApiClientLike {
 
   async getEvalRun(runId: string): Promise<EvalRunDetailResponse> {
     return this.request<EvalRunDetailResponse>(`/api/eval/runs/${runId}`, {
+      method: 'GET',
+    })
+  }
+
+  async compareEvalRuns(
+    baselineRunId: string,
+    candidateRunId: string,
+  ): Promise<EvalCompareResponse> {
+    const params = new URLSearchParams({
+      baseline_run_id: baselineRunId,
+      candidate_run_id: candidateRunId,
+    })
+    return this.request<EvalCompareResponse>(`/api/eval/compare?${params.toString()}`, {
       method: 'GET',
     })
   }

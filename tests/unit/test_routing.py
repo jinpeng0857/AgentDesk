@@ -184,3 +184,49 @@ def test_terminal_state_immutability() -> None:
 
     with pytest.raises(ValueError, match="terminal state"):
         advance_dispatch(state, actor="supervisor", action="cannot_run_on_terminal")
+
+
+@pytest.mark.parametrize(
+    ("case_id", "next_agent"),
+    [
+        ("PRM-005", "knowledge"),
+        ("PRM-009", "action"),
+    ],
+)
+def test_route_from_supervisor_finalizes_when_reason_is_complete(
+    case_id: str,
+    next_agent: str,
+) -> None:
+    """Regression for tracefix3 PRM-005/006/007/009/010/011/016.
+
+    When Supervisor already declares reason_code=complete after a succeeded
+    action, route_from_supervisor must finalize instead of dispatching a
+    redundant knowledge or action hop.
+    """
+    record = create_sample_ticket()
+    record.user_query = f"[{case_id}] 申请预发环境只读权限"
+    state = initial_ticket_state(record)
+    advance_dispatch(state, actor="action", action="execute_write")
+    state["routing_decision"] = RoutingDecision(
+        intent=Intent.PERMISSION,
+        next_agent=next_agent,  # type: ignore[arg-type]
+        confidence=0.95,
+        escalate=False,
+        reason_code=RoutingReason.COMPLETE,
+    )
+
+    assert route_from_supervisor(state) == "finalizer"
+
+
+def test_route_from_supervisor_complete_still_respects_escalation_guard() -> None:
+    record = create_sample_ticket()
+    state = initial_ticket_state(record)
+    state["routing_decision"] = RoutingDecision(
+        intent=Intent.PERMISSION,
+        next_agent="knowledge",
+        confidence=0.5,
+        escalate=True,
+        reason_code=RoutingReason.COMPLETE,
+    )
+
+    assert route_from_supervisor(state) == "escalated"

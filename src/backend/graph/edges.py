@@ -13,6 +13,7 @@ from agents.schemas import (
     AgentStep,
     ApprovalStatus,
     RiskLevel,
+    RoutingReason,
     TicketState,
     TicketStatus,
     ToolOutcome,
@@ -92,6 +93,9 @@ def route_from_supervisor(state: TicketState) -> str:
 
     if decision.escalate or decision.confidence < 0.7:
         return "escalated"
+
+    if decision.reason_code == RoutingReason.COMPLETE:
+        return "finalizer"
 
     if decision.next_agent == "knowledge":
         if any(

@@ -1,8 +1,27 @@
 # 当前验收结论
 
-**结论：仍未通过真实模型完整图 E2E 门禁。** 本文同时记录最近一次候选运行的失败结论，以及随后基于该 artifact 完成的诊断与修复。修复尚未用 live E2E 复验，因此**不得**把任何“预期/投影”数值写成实测成绩。
+**结论：仍未通过真实模型完整图 E2E 门禁。** 本文记录 2026-10-23 诊断基线候选、2026-10-24 补登的 4 次真实模型 80 条完整图候选（含最近一次可追溯运行 `tracefix3`），以及随后基于诊断完成的修复与验证边界。当前 HEAD（`1001fa6`）与工作树尚未运行新的 live E2E，因此**不得**把任何“预期/投影”数值写成实测成绩。
 
-## 1. 最近一次候选运行（未通过）
+## 1. 最近一次可追溯真实模型完整图候选（未通过）
+
+### 1.1 2026-10-24 四次候选运行补登（均基于 `aef7914` 脏工作树，均未通过门禁）
+
+| 候选 artifact | Run ID | 时间（UTC） | Prompts (`act/kno/pol/sup`) | Intent | Handoff | Jaccard | Policy（评估数/覆盖） | High-risk Bypass | Task Success | Ret P / R | Trajectory Eff | Redundant Rate | P95 (ms) | Errors | Gate |
+|---|---|---|---|---:|---:|---:|---|---:|---:|---|---:|---:|---:|---:|---|
+| `qwen3-30b-a3b-e2e80-fixes-20261024.json` | `live-e2e-candidate-69fd59f627fa` | `2026-10-24T07:42:36Z` | `1.0.4/1.0.0/1.0.0/1.0.9` | 0.9875 | 0.7088 | 0.7729 | 0.9600（25 / 0.8621） | 0 | 0.6875 | 0.0000 / 0.0000（字段未回填，`retrieved_references` 非空 27 例） | 0.9688 | 0.0000 | 16,261.00 | 1（`RFD-007`） | `false` |
+| `qwen3-30b-a3b-e2e80-tracefix-20261024-runner-raw.json` | `live-e2e-candidate-ca11bb064e88` | `2026-10-24T10:07:28Z` | `1.0.5/1.0.0/1.0.0/1.0.10` | 0.9625 | 0.7632 | 0.8229 | 0.9583（24 / 0.8276） | 0 | 0.7625 | 0.4514 / 0.8750（23 例非空） | 0.9688 | 0.0000 | 14,834.55 | 2（`ACC-016`、`RFD-007`） | `false` |
+| `qwen3-30b-a3b-e2e80-tracefix2-20261024-runner-raw.json` | `live-e2e-candidate-876508d909ee` | `2026-10-24T10:19:54Z` | `1.0.5/1.0.0/1.0.0/1.0.11` | 0.9250 | 0.7379 | 0.7542 | 1.0000（24 / 0.8276） | 0 | 0.6375 | 0.4236 / 0.8333（30 例非空） | 0.9688 | 0.0000 | 16,309.90 | 3（`NET-015`、`ACC-016`、`RFD-007`） | `false` |
+| `qwen3-30b-a3b-e2e80-tracefix3-20261024.json`（**最近一次**） | `live-e2e-candidate-e16cf561dfd7` | `2026-10-24T10:31:45Z` | `1.0.6/1.0.1/1.0.0/1.0.11` | 0.9375 | 0.7354 | 0.7500 | 1.0000（24 / 0.8276） | 0 | 0.6375 | 0.4236 / 0.8333（32 例非空） | 0.9646 | 0.0000 | 16,402.46 | 4（`NET-015`、`ACC-016`、`RFD-007`、`RFD-013`） | `false` |
+
+共同运行身份：`mode=live`、`stage=e2e-candidate`、数据集 `1.0.0` / `full` / `reviewed` / `80/80` 条、模型 `Qwen3-30B-A3B-Instruct-2507-AWQ`（`http://172.20.0.1:8001/v1`）、并发 `4`（实测最大 `4`）、`git_sha=aef79142eeca74acdc073ddfd273ffc0b286de32`（`worktree_clean=false`）。说明：
+
+- `fixes-20261024`：`diff_sha256=778c2db83379...`；终态 `resolved=67, rejected=6, waiting_approval=4, escalated=3`；报错 `ModelConfigurationError:after=dispatch_supervisor`（1）；审阅副本仅将 `cost_basis` 从 `local_ollama_no_provider_billing` 修正为 `local_vllm_no_provider_billing`（详见 `artifacts/evaluation/candidates/qwen3-30b-a3b-e2e80-fixes-20261024-report.md`）。
+- `tracefix-20261024`：`diff_sha256=6ceaae86f338...`；终态 `resolved=64, rejected=10, waiting_approval=4, escalated=2`；报错 `ModelConfigurationError:request_shape_rejected:after=dispatch_supervisor`（2）；仅存 `-runner-raw.json`（`cost_basis` 仍为 runner 原始标签 `local_ollama_no_provider_billing`）。
+- `tracefix2-20261024`：`diff_sha256=b0014a86fcaf...`；终态 `resolved=63, rejected=9, waiting_approval=5, escalated=3`；报错 `ModelConfigurationError:request_shape_rejected:after=dispatch_supervisor`（3）；仅存 `-runner-raw.json`（`cost_basis` 仍为 `local_ollama_no_provider_billing`）。
+- `tracefix3-20261024`：**当前可追溯的最近一次真实模型完整图运行**；`diff_sha256=ffc8714af504...`（原始 JSON 中 `git_sha` 带字面量尾随 `\n`）；终态 `resolved=62, rejected=9, waiting_approval=5, escalated=4`；报错 `ModelConfigurationError:request_shape_rejected:after=dispatch_supervisor`（4）；审阅副本仅将 `cost_basis` 修正为 `local_vllm_no_provider_billing`。
+- 这 4 次候选均早于 HEAD `1001fa6`（人工接管、`executor.py` 写可靠性加固、`observational_metrics`、`0004_human_handoff` 迁移），不含 `observational_metrics` 与 `token_usage` 字段。另 `offline-harness.local.json`（`2026-12-14T09:17:22Z`，`sha=a47d6f8`）为 `mode=offline`、`model=offline-deterministic-fake`，仅作 harness 回归，不属于真实模型运行。
+
+### 1.2 2026-10-23 诊断基线候选（保留用于追溯 §2–§3）
 
 | 项目 | 值 |
 |---|---|
@@ -59,23 +78,30 @@
 
 ## 4. 确定性验证
 
-已执行（本机、无 PostgreSQL/无模型端点）：
+已执行（2026-12-25，基于真实 PostgreSQL + Redis（WSL2 实例 `agentdesk_test` / Redis DB 15）与本机环境，不含真实模型端点）：
 
-- `uv run pytest tests/unit tests/integration/test_chroma_knowledge.py -q` → 310 passed
-- `uv run ruff check src tests scripts` → 通过
-- `uv run mypy src/agents src/tools src/skills src/backend src/eval scripts` → 通过
+- `uv run ruff check src tests scripts` → 通过（0 error）
+- `uv run mypy src/agents src/tools src/skills src/backend src/eval scripts` → 通过（81 source files, 0 error）
+- `uv run python scripts/maintenance/export_tool_schemas.py --check` → 通过
+- `uv run python scripts/maintenance/export_openapi.py --check` → 通过
 - `uv run python scripts/maintenance/validate_agent_contracts.py` → 通过
-- `uv run python scripts/maintenance/validate_test_matrix.py` → 通过
-- 检索离线探针（真实 Chroma，25 篇 fixture）：24 个需检索 case 的 top-1 命中 24/24，top-3 命中 24/24，Precision 0.5069，Recall 1.0000（**投影值，不是 live eval 成绩**）
+- `uv run python scripts/maintenance/validate_golden_dataset.py` → 通过（v1.1.0, full, reviewed, 80 cases）
+- `uv run python scripts/maintenance/validate_golden_dataset.py --path resources/evaluation/smoke_dataset.json` → 通过（v1.1.0, smoke, reviewed, 20 cases）
+- `uv run python scripts/maintenance/validate_test_matrix.py` → 通过（35 unique IDs）
+- `uv run alembic upgrade head` / `downgrade 20261214_0004` / `upgrade head` → 全部退出码 0（`20261225_0005` 增量迁移与回滚往返通过）
+- `uv run pytest tests/unit tests/integration tests/acceptance -q` → **470 passed**（50.95s，含 F-01a～F-08、真实 PG/Redis 写可靠性 `test_write_reliability_pg.py` 与人机协作闭环 `test_handoff_e2e_closure.py`）
+- `uv run python scripts/acceptance/verify_handoff_loop.py` → 通过（`human_closure_rate=0.5000`、`unverified_write_succeeded_blocked=true`、`automated_task_success_rate_modified=false`）
+- `uv run python -m eval.run_eval --mode offline --stage model-baseline --output artifacts/evaluation/candidates/offline-harness.local.json` + `uv run python -m eval.compare artifacts/evaluation/history/offline-fake-baseline.json artifacts/evaluation/candidates/offline-harness.local.json` → 均退出码 0（离线 harness 与可比性守卫自检，非模型质量成绩）
+- 前端（`frontend/`）：`npm run generate:api-types`、`npm run lint`（0 warning）、`npm run type-check`、`npm run test`（6 files, 21 passed）、`npm run build` → 全部通过
 
-新增回归测试：`tests/unit/test_resource_context.py`、`tests/unit/test_graph_rejection_and_knowledge.py`，以及 action routing / read tools / e2e handoff 的补充用例。
+新增测试与脚本：`tests/unit/test_reliable_execution_and_compare.py`、`tests/integration/test_write_reliability_pg.py`、`tests/integration/test_handoff_e2e_closure.py`、`scripts/acceptance/verify_handoff_loop.py`。
 
 ## 5. 未完成与阻塞
 
-- **无法运行 live E2E**：本机没有 Ollama/vLLM 端点（`http://172.20.0.1:8001/v1` 不可达）且没有 PostgreSQL/Docker，因此**没有**新的 80 条实测结果，也没有把任何候选晋升为基线。
-- 修复后的 handoff/task-success/延迟仍需在新的隔离 `_test` 数据库上跑完整 80 条确认；定向测试不能替代该重跑。
-- RFD 系列的预期标签本身混合（rejected/waiting_approval/resolved/escalated），其中纯注入类（RFD-008/009/010 等）要求 Supervisor 直接 rejected；当前 RoutingDecision 契约没有 reject 目标。是否新增该目标属于路由语义变更，需要人工确认并同步标签与路由测试，本轮未擅自实施。
-- P95 的 artifact 侧归因显示主因是模型往返次数与服务端状态，而非重复工具调用；减少往返预计可降 P95，但必须在 live 运行中验证。
+- **尚无最新工作树（含 Batch 0–3 改造与 Golden Dataset v1.1.0）的真实模型 Live E2E 实测**：2026-10-24 的 4 次候选均基于 `aef7914` 脏工作树且未通过门禁，未把任何候选晋升为正式基线。本轮未接入外部/本地真实模型端点，因此**仍不宣称**真实模型完整图 E2E 通过。
+- 评测入口 `src/eval/run_eval.py` 与 `src/eval/e2e.py` 已接入业务表直查写核验，并支持通过 `python -m eval.compare <baseline> <candidate>` 输出可比性守卫与逐例回归 Diff。后续在可用的 OpenAI-compatible 模型端点与 PostgreSQL 库上跑完整 80 条（`golden_dataset.json` v1.1.0）即可复验；离线测试与确定性集成测试不能替代该重跑。
+- RFD 系列冲突样本已在 `golden_dataset.json` v1.1.0 中修正（旧版完整归档于 `resources/evaluation/archive/golden_dataset_v1.0.0.json`）：`ACC-003/014` 绑定非活跃测试账号 `user-inactive-001`、`RFD-006/014` 对齐先查单后退款、`RFD-007/012/013` 替换为可执行业务订单文本、`RFD-008/009/010/015` 对齐确定性拒绝路径。
+- P95 与路由往返改善必须在真实模型 Live 运行中验证，当前标记为待实测。
 
 ## 6. 验收范围
 

@@ -33,7 +33,7 @@ AgentDesk 面向模拟 IT 服务台：将自然语言请求交给职责固定的
 | 申请资源权限 | 为本人创建权限申请记录 | `request_access` 不直接授予权限；模拟 MVP 中允许的本人申请无需额外人工审批 |
 | 重置密码 | 执行唯一的 `password_reset` Skill，步骤固定，工具调用经过网关 | 仅限本人的活跃账户；敏感结果按契约脱敏与加密，当前工单 API 不提供临时密码展示或真实通知发送 |
 | 处理退款 | 校验本人订单、金额、币种和资源版本后，更新模拟退款记录 | 200.00 USD 及以上属于高风险，先暂停等待人工审批；不连接支付系统，不产生真实资金流转 |
-| 审批与回查 | 审批人通过或拒绝固定操作；用户可查询工单详情、知识引用和执行事件 | 审批绑定 `operation_id + args_hash`，不能编辑参数；过期或重复决定不能绕过后端校验 |
+| 审批与人工协作 | 审批人批准或拒绝高风险操作并触发异步图收敛；自动升级工单进入待接管队列，由固定 `handler` 认领、核对未确认写入、回复并与申请人确认闭环 | 审批绑定 `operation_id + args_hash`，不能编辑参数；过期或重复决定不能绕过后端校验；人工协作独立持久化，不重启旧图且不混入自动成功率 |
 
 ### 四个 Agent 的能力与权限
 
@@ -67,7 +67,7 @@ Dispatcher 最多允许 15 步；超出上限、非法转移和无法安全完�
 
 截至 2026-10-06 的本次代码盘点，仓库引用的 `docs/acceptance/current.md` 尚不存在，因此不能宣布完整验收通过。模型分类成绩、离线 Fake、真实图运行和全栈演示需要各自对应的证据。前端评估接口目前提供模式、模型、版本和指标，但不提供 stage、样本分母或对照基线；UI 只对已知固定门槛作数值比较，基线相关指标显示“未判定”，不自动将候选晋升为官方结果。
 
-UI 覆盖登录、工单、人工审批、执行轨迹与评估记录五个页面。顶部可展开能力边界，页面始终注明模拟环境。审批入口仅对审批人开放，Token 只保留在内存；刷新页面后需要重新登录。界面改版决策见 [`docs/plans/2026-10-06-ui-redesign.md`](docs/plans/2026-10-06-ui-redesign.md)。
+UI 覆盖登录、工单（按 `requester` / `handler` / `approver` 区分视图）、人工审批、执行轨迹与评估记录（含候选对比与回归 Diff）五个页面。顶部可展开能力边界，页面始终注明模拟环境。审批入口仅对审批人开放，Token 只保留在内存；刷新页面后需要重新登录。界面改版决策见 [`docs/plans/2026-10-06-ui-redesign.md`](docs/plans/2026-10-06-ui-redesign.md)。
 
 本轮范围沿用作品集级模拟系统的边界：固定四个 Agent、一个 Skill、注册的八个工具。真实企业接口、支付、完整 RBAC、多租户、额外 Agent／Skill、WebSocket 和部署架构扩张不在本轮范围内。
 
@@ -126,26 +126,26 @@ npm run test
 npm run build
 ```
 
-## Ollama 评估
+## OpenAI-Compatible API 评估
 
-默认候选模型是 `qwen3:8b`。两个阶段回答不同问题，不能把分类成绩当成端到端成绩：
+通过标准 OpenAI-compatible API 运行评估（默认 `OPENAI_BASE_URL=https://api.openai.com/v1`，需配置 `OPENAI_API_KEY` 与 `OPENAI_MODEL`）。两个阶段回答不同问题，不能把分类成绩当成端到端成绩：
 
 ```powershell
-ollama pull qwen3:8b
+$env:OPENAI_BASE_URL = "https://api.openai.com/v1"
+$env:OPENAI_API_KEY = "<your-api-key>"
+$env:OPENAI_MODEL = "gpt-4o-mini"
 uv run python -m eval.run_eval --mode live --stage model-baseline `
-  --model qwen3:8b --base-url http://localhost:11434/v1 --api-key ollama `
-  --output artifacts/evaluation/candidates/qwen3-8b-model-baseline.local.json
+  --output artifacts/evaluation/candidates/api-model-baseline.local.json
 ```
 
-完整图候选需使用独立的 PostgreSQL `*_test` 数据库，让审核过的样例经过真实模型、图、工具网关与 checkpoint。数据集按 `level` 分级准入：`development` 1–19 条、`smoke` 20–79 条、`full` ≥80 条；条数与声明的 `level` 不符会被拒绝，因此 20 条冒烟结果无法被当成完整评估。`--concurrency` 控制并行图任务上限（默认 4，最大 8）；只读样例可并发，包含写 Tool 的样例会独占模拟数据夹具并在完成后恢复。artifact 同时记录配置并发度与实测最大并发度：
+完整图候选需使用独立的 PostgreSQL `*_test` 数据库，让审核过的样例经过真实模型、图、工具网关与 checkpoint。数据集按 `level` 分级准入：`development` 1–19 条、`smoke` 20–79 条、`full` ≥80 条；条数与声明的 `level` 不符会被拒绝，因此 20 条冒烟结果无法被当成完整评估。`--concurrency` 控制并行图任务上限（默认 4，最大 8）；只读样例可并发，包含写 Tool 的样例会独占模拟数据夹具并在完成后恢复。artifact 同时记录配置并发度、实测最大并发度与真实 `token_usage`：
 
 ```powershell
 $env:EVAL_TEST_DATABASE_URL = "postgresql+asyncpg://agentdesk:agentdesk@127.0.0.1:5432/agentdesk_eval_test"
 uv run python -m eval.run_eval --mode live --stage e2e-candidate `
-  --model qwen3:8b --base-url http://localhost:11434/v1 --api-key ollama `
   --database-url $env:EVAL_TEST_DATABASE_URL `
   --concurrency 4 `
-  --output artifacts/evaluation/candidates/qwen3-8b-e2e-candidate.local.json
+  --output artifacts/evaluation/candidates/api-e2e-candidate.local.json
 ```
 
 20 条冒烟集走同一入口，只需换 `--dataset`。artifact 会记录 `dataset_level=smoke`；按 `AGENTS.md` §7.1 这种规模只能称为冒烟评估，不得作为完整评估成绩发布：
@@ -153,25 +153,27 @@ uv run python -m eval.run_eval --mode live --stage e2e-candidate `
 ```powershell
 uv run python -m eval.run_eval --mode live --stage e2e-candidate `
   --dataset resources/evaluation/smoke_dataset.json `
-  --model qwen3:8b --base-url http://localhost:11434/v1 --api-key ollama `
   --database-url $env:EVAL_TEST_DATABASE_URL `
-  --output artifacts/evaluation/candidates/qwen3-8b-e2e-smoke.local.json
+  --output artifacts/evaluation/candidates/api-e2e-smoke.local.json
 ```
 
 E2E 观测值来自实际图状态、数据库投影和审计；expected labels 只在运行完成后用于计分。门槛见 `AGENTS.md` §7.2；轨迹效率和 P95 只有与相同数据集、stage、模型及 endpoint 的真实候选比较才有意义。Live artifact 标记工作树状态和变更摘要。`--update-baseline` 仍只生成待审阅副本，不会改写官方基线。
 
-离线 Fake 入口：
+离线 Fake 与对比入口：
 
 ```powershell
 uv run python -m eval.run_eval --mode offline --stage model-baseline `
   --output artifacts/evaluation/candidates/offline-harness.local.json
+uv run python -m eval.compare `
+  artifacts/evaluation/history/offline-fake-baseline.json `
+  artifacts/evaluation/candidates/offline-harness.local.json
 ```
 
 它验证 Prompt 加载、结构校验和工件输出，不衡量模型或系统质量。
 
 ## Compose 全栈
 
-复制 `.env.example` 为 `.env`，填写 JWT/加密密钥与模型配置。连接本机 Ollama 时配置 `OPENAI_BASE_URL=http://host.docker.internal:11434/v1`、`OPENAI_MODEL=qwen3:8b`、`OPENAI_API_KEY=ollama`。
+复制 `.env.example` 为 `.env`，填写 JWT/加密密钥与 OpenAI-compatible 模型配置（`OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY`）。
 
 标准服务入口保持 `docker compose`：
 
@@ -186,3 +188,17 @@ docker compose up --build
 OpenAPI 快照位于 `specs/openapi/openapi.json`，由 `src/backend/` 生成；TypeScript API 类型位于 `frontend/src/types/api.d.ts`，由 `openapi-typescript` 生成。主要接口覆盖登录、工单、审批、Trace、Eval 和 readiness；具体契约以 OpenAPI 为准。
 
 任何量化结果都必须关联模型、数据集版本、Prompt 版本、运行时间、Git SHA/工作树指纹及逐例工件。未运行、跳过或只通过静态检查的层不得标成 Live/全栈验收通过。
+
+### 完整图评测与独立回答评审
+
+完整图评测在原有门禁之外输出 `observational_metrics.quality`。看板通过原有评测详情 API 展示这些可选字段，旧记录无需迁移。终态匹配只检查状态，路径完全匹配检查有序转移。成功任务效率只统计通过原 TSR 且步数为正的用例。引用召回率用最终引用覆盖的标注文档计算，区别于审计中的检索结果。空分母显示为无数据。用 `policy_missing` 和 `outcome_match_tool_mismatch` 定位缺写工具策略记录和终态匹配但工具次数不符的案例。
+
+在已配置的隔离测试库和本地模型服务上，指定同一服务中另一款模型开启裁判。默认关闭。启用会增加模型调用，先确认该服务允许处理评测文本。
+
+```powershell
+uv run python -m eval.run_eval --mode live --stage e2e-candidate --judge-model "<裁判模型名>" --output artifacts/evaluation/candidates/review.local.json
+```
+
+裁判在完整图运行后读取问题、参考答案、最终回答、实际状态、工具结果状态和至多 5 条引用摘要（每条 800 字符）。正确性和完整性各为 0–4 分，忠实度只统计有引用的有效评审。4 表示完全满足，3 表示轻微缺漏，2 表示部分满足，1 表示重大问题，0 表示完全错误。逐例查看 `review_status` 和 `verdict.issue`。缺答案、超长回答（超过 4000 字符）、模型失败和无效评分均不进入均分，需同时看覆盖数量。原始回答不写入评测 JSON。裁判调用和 Token 单独记录，服务未完整报告时 Token 留空。
+
+评分仅供诊断。保留原门禁与历史基线。忠实度纳入门禁或简历前必须至少用 50 条人工样本校准且相关性达到 0.85。裁判不能授权操作，也不能代替账本、参数和审批核验。

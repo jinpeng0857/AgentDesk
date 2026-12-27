@@ -39,15 +39,15 @@ AgentDesk 是一个模拟企业 IT Service Desk 的多 Agent 工作流系统。�
 |---|---|
 | Agent Orchestration | `src/agents/`、`src/backend/graph/` |
 | Tool Governance | `src/tools/`、`src/backend/governance/` |
-| Human-in-the-loop | `src/agents/policy.py`、`src/backend/graph/`、`src/backend/api/approvals.py` |
+| Human-in-the-loop | `src/agents/policy.py`、`src/backend/graph/`、`src/backend/api/approvals.py`、`src/backend/api/tickets.py` |
 | Evaluation | `src/eval/`、`.github/workflows/eval.yml` |
 
 进程边界：
 
-- `api`：FastAPI，只处理认证、校验、持久化初始记录、入队和查询。
+- `api`：FastAPI，只处理认证、校验、持久化初始记录、入队、人工协作命令（`ticket_handoffs`/`ticket_handoff_events`）与查询，绝不启动或恢复图。
 - `worker`：ARQ Worker，唯一允许启动或恢复 LangGraph 的进程。
-- API 与 Worker 共享 PostgreSQL 和 Redis，但不得共享进程内状态。
-- Worker 是运行进程，不是第五个 Agent。
+- 固定身份仅限 `requester`、`approver`、`handler` 三类；审批与接单权限隔离。
+- API 与 Worker 共享 PostgreSQL 和 Redis，但不得共享进程内状态；Worker 是运行进程，不是第五个 Agent。
 
 任何改动前必须回答：
 
@@ -248,16 +248,15 @@ backend → agents / tools / skills
 
 ### H-24：API 不运行 Agent 图
 
-FastAPI 只能创建记录并提交 `start_ticket` / `resume_ticket` Job。只有 Worker 可以调用 LangGraph。
+FastAPI 只能创建记录、持久化人工协作状态/事件（`ticket_handoffs` / `ticket_handoff_events`）并提交 `start_ticket` / `resume_ticket` Job。只有 Worker 可以调用 LangGraph。
 
-- 创建工单返回 HTTP 202。
-- 队列消息只携带 ID，不携带用户查询、密码或完整操作参数。
-- ARQ 序列化必须使用 JSON，不得使用 pickle。
+- 创建工单返回 HTTP 202；人工协作回复/认领/核对/关闭绝不重启旧图。
+- 队列消息只携带 ID，不携带用户查询、密码或完整操作参数；ARQ 必须使用 JSON 序列化，不得使用 pickle。
 
 ### H-25：PostgreSQL 是持久化事实源
 
-- 工单、审批、审计、工具操作账本和 LangGraph checkpoint 使用 PostgreSQL。
-- Redis 只用于队列、分布式锁和短期缓存，不是写操作结果的唯一事实源。
+- 工单、审批、人工协作、审计、工具操作账本（含 `needs_reconciliation` / `reconciled` 与业务表 `operation_id` 证据列）和 LangGraph checkpoint 使用 PostgreSQL。
+- Redis 只用于队列、短时分布式互斥锁和短期缓存，不是写操作结果的唯一事实源。
 - Schema 变更必须通过 Alembic migration，不允许应用启动时隐式建表。
 
 ### H-26：不引入负面清单组件
@@ -289,9 +288,7 @@ FastAPI 只能创建记录并提交 `start_ticket` / `resume_ticket` Job。只�
 | `resolution_mode` | `automated / fallback / human_required` | Supervisor finalizer |
 | `final_response` | `str | None` | Supervisor finalizer |
 
-状态类型由 `src/backend/graph/state.py` 引用 `src/agents/schemas.py` 和 `src/tools/schemas.py` 组成。表外字段不得临时塞入裸字典；需要新增字段时先修改本表、架构和测试。
-
-当前节点、重试调度信息和 checkpoint id 属于 LangGraph/ARQ 元数据，不进入 `TicketState`。
+状态类型由 `src/backend/graph/state.py` 引用 `src/agents/schemas.py` 和 `src/tools/schemas.py` 组成。表外字段不得临时塞入裸字典；人工协作状态（`ticket_handoffs` / `ticket_handoff_events`）独立持久化，不写入 `TicketState`，且人工关闭后原图状态仍保持 `escalated`，不计入自动 `task_success_rate`。当前节点、重试调度信息和 checkpoint id 属于 LangGraph/ARQ 元数据，不进入 `TicketState`。
 
 ---
 
@@ -470,7 +467,7 @@ Recorded Model 不能证明 Prompt 质量；涉及 Prompt、Agent、Tool、Polic
 ### 7.4 基线
 
 - `artifacts/evaluation/history/offline-fake-baseline.json` 仅供确定性 harness 回归，不能作为真实模型质量、轨迹效率或延迟基线。
-- Live Eval 只写入 `artifacts/evaluation/candidates/`；普通 CI 不生成、不晋升官方模型基线。
+- Live Eval 只写入 `artifacts/evaluation/candidates/`；候选对比统一通过 `python -m eval.compare <baseline> <candidate>` 或评估 API 执行可比性守卫与逐例回归 Diff；普通 CI 不自动晋升官方基线。
 - 候选结果需由人工审阅，并与原始逐例 artifact 一起提交；晋升决策不能由运行器自动完成。
 
 ---
@@ -531,8 +528,8 @@ uv run python -m eval.run_eval --mode offline --stage model-baseline
 docker compose up --build
 ```
 
-Live full-graph acceptance requires Ollama, PostgreSQL, and a dedicated database
-whose name ends in `_test`; it must execute the full reviewed 80-case dataset.
+Live full-graph acceptance requires an OpenAI-compatible model endpoint and PostgreSQL;
+it must execute the full reviewed 80-case dataset.
 Write the result to `artifacts/evaluation/candidates/`. Never promote a candidate
 to a quality baseline automatically.
 

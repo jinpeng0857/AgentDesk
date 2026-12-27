@@ -731,9 +731,14 @@ Phase 0 已将下列 13 个操作发布为 OpenAPI 契约，并生成前端 Type
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/api/tickets` | 创建工单，HTTP 202 |
-| GET | `/api/tickets` | 当前用户可见工单 |
-| GET | `/api/tickets/{ticket_id}` | 工单状态和结果 |
+| GET | `/api/tickets` | 当前用户可见工单（`handler` 可查待接管队列与本人名下工单） |
+| GET | `/api/tickets/{ticket_id}` | 工单状态、结果与交接卡片 |
 | GET | `/api/tickets/{ticket_id}/trace` | 脱敏执行轨迹 |
+| POST | `/api/tickets/{ticket_id}/handoff/claim` | `handler` 乐观锁抢单 |
+| POST | `/api/tickets/{ticket_id}/handoff/messages` | `handler`/`requester` 协作消息（内部备注仅 `handler` 可见） |
+| POST | `/api/tickets/{ticket_id}/handoff/resolve` | `handler` 提交解决/核对说明（存在 `needs_reconciliation` 操作时拦截 `succeeded`，选 `reconciled` 同步回填账本） |
+| POST | `/api/tickets/{ticket_id}/handoff/confirm` | `requester` 确认关闭（不改变原图 `escalated` 状态） |
+| POST | `/api/tickets/{ticket_id}/handoff/reopen` | `requester` 退回重办 |
 
 审批：
 
@@ -795,10 +800,12 @@ Worker Job 重试只覆盖基础设施错误；图和 Tool 的业务重试由各
 
 | 表 | 作用 |
 |---|---|
-| `users` | 模拟身份和固定角色 |
+| `users` | 模拟身份、固定角色（`requester`/`approver`/`handler`）与 `last_reset_operation_id` 证据 |
 | `tickets` | API 读模型与终态 |
+| `ticket_handoffs` / `ticket_handoff_events` | 自动升级后的人工协作状态机与脱敏事件流（独立于 `TicketState`） |
 | `approvals` | 绑定操作的审批事实和 version |
-| `tool_operations` | 幂等键、lease、加密结果、最终状态 |
+| `tool_operations` | 幂等键、lease、加密结果、最终状态（含 `needs_reconciliation`、`reconciled`） |
+| `refunds` / `access_requests` / `downstream_tickets` | 业务写记录表，含可空部分唯一 `operation_id` 证据列 |
 | `tool_call_records` | 脱敏审计记录 |
 | `job_outbox` | Redis 发布前的持久任务 |
 | `eval_runs` | Eval 元数据和报告位置 |
@@ -808,10 +815,10 @@ Worker Job 重试只覆盖基础设施错误；图和 Tool 的业务重试由各
 
 ### 11.6 审批过期
 
-- `expire_approvals` 每分钟扫描 pending 记录；
-- 30 分钟时写 reminder event，状态仍为 pending；
-- 2 小时时以条件更新转为 expired，并在同一事务中写入系统 `resume_ticket` outbox；
-- Worker 以 `expired` 决定恢复图，由 Approval Node 写入快照，Dispatcher 把工单转为 `expired`；
+- `reap_expired_approvals` 每分钟扫描 pending 记录；
+- 超过 `APPROVAL_TTL_HOURS`（默认 24 小时）的 pending 审批在单事务内条件更新为 `expired`，并同步将仍处于 `waiting_approval` 的关联工单收敛至 `expired` 且记录 `approval_expired` 轨迹事件；
+- API 读取或审批决定遇到过期审批时同样持久化过期收敛，再返回 `409 APPROVAL_EXPIRED`；
+- 审批人批准或拒绝决定均写入 `resume_ticket` outbox，由 Worker 恢复图流转至执行或 `rejected` 终态；
 - 来自用户的 expired approval 重复决定或恢复请求必须拒绝；
 - MVP 不发送真实通知，也不升级“上级审批人”。
 
@@ -822,8 +829,9 @@ Worker Job 重试只覆盖基础设施错误；图和 Tool 的业务重试由各
 ### 12.1 最小安全模型
 
 - JWT 短期有效，签名密钥通过环境变量注入；
-- requester 只能读自己的工单；
-- approver 只能处理 pending 审批；
+- requester 只能读自己的工单，并在待确认阶段确认或退回；
+- approver 只能处理 pending 审批（批准或拒绝），不自动获得接单处理权；
+- handler 仅可查看脱敏待接管队列、认领与处理本人名下工单，不可审批或绕过网关调用写工具；
 - CORS 只允许配置的前端源；
 - 所有输入有长度、枚举和格式限制；
 - 不把知识库内容拼成系统指令；

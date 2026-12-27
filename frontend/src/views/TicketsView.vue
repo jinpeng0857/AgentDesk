@@ -11,6 +11,7 @@ import {
   statusLabels,
   intentLabels,
   riskLabels,
+  formatEscalationReason,
   formatDate,
 } from './presentation'
 
@@ -33,6 +34,18 @@ const confirmComment = ref('')
 
 const isHandler = computed(() => authStore.user?.role === 'handler')
 const currentHandoff = computed(() => ticketStore.currentTicket?.handoff ?? null)
+const escalationReasonInfo = computed(() =>
+  formatEscalationReason(currentHandoff.value?.escalation_reason),
+)
+const unverifiedOperationIds = computed(() => {
+  const items = currentHandoff.value?.pending_items ?? []
+  const ids: string[] = []
+  for (const item of items) {
+    const match = /operation_id=([A-Za-z0-9_-]+)/.exec(item)
+    if (match && match[1]) ids.push(match[1])
+  }
+  return ids
+})
 const currentHandoffEvents = computed(
   () => ticketStore.currentTicket?.handoff_events ?? [],
 )
@@ -194,111 +207,103 @@ async function selectTicket(ticketId: string): Promise<void> {
     /* The store exposes the typed API error. */
   }
 }
-async function handleClaim(): Promise<void> {
-  if (!ticketStore.currentTicket || !currentHandoff.value || handoffBusy.value) return
+async function runHandoffAction(
+  action: (ticketId: string, version: number) => Promise<void>,
+  notice: string,
+  options: { refreshAllOnConflict?: boolean } = {},
+): Promise<void> {
+  const ticketId = ticketStore.currentTicket?.ticket_id
+  const version = currentHandoff.value?.version
+  if (!ticketId || version === undefined || handoffBusy.value) return
   handoffBusy.value = true
   handoffError.value = null
   handoffNotice.value = null
   try {
-    await ticketStore.claimHandoff(ticketStore.currentTicket.ticket_id, {
-      version: currentHandoff.value.version,
-      request_id: createRequestId('claim'),
-    })
-    handoffScope.value = 'mine'
-    handoffNotice.value = '已成功认领该工单。'
-    await ticketStore.fetchHandoffQueues()
+    await action(ticketId, version)
+    handoffNotice.value = notice
   } catch (err: unknown) {
     handoffError.value = mapHandoffError(err)
     if (err instanceof ApiError && err.status === 409) {
-      await refreshTickets()
+      await (options.refreshAllOnConflict ? refreshTickets() : selectTicket(ticketId))
     }
   } finally {
     handoffBusy.value = false
   }
 }
+
+async function handleClaim(): Promise<void> {
+  await runHandoffAction(
+    async (ticketId, version) => {
+      await ticketStore.claimHandoff(ticketId, {
+        version,
+        request_id: createRequestId('claim'),
+      })
+      handoffScope.value = 'mine'
+      await ticketStore.fetchHandoffQueues()
+    },
+    '已成功认领该工单。',
+    { refreshAllOnConflict: true },
+  )
+}
 async function handlePostMessage(requestUserInfo: boolean): Promise<void> {
-  if (!ticketStore.currentTicket || !currentHandoff.value || handoffBusy.value) return
   const content = messageContent.value.trim()
   if (!content) {
     handoffError.value = '请输入回复内容。'
     return
   }
-  handoffBusy.value = true
-  handoffError.value = null
-  handoffNotice.value = null
-  try {
-    await ticketStore.postHandoffMessage(ticketStore.currentTicket.ticket_id, {
-      version: currentHandoff.value.version,
-      request_id: createRequestId(requestUserInfo ? 'reqinfo' : 'msg'),
-      content,
-      visibility: isHandler.value ? (requestUserInfo ? 'public' : messageVisibility.value) : 'public',
-      request_user_info: isHandler.value ? requestUserInfo : false,
-    })
-    messageContent.value = ''
-    handoffNotice.value = requestUserInfo ? '已向用户发起补充请求。' : '消息已发送。'
-    if (isHandler.value) await ticketStore.fetchHandoffQueues()
-  } catch (err: unknown) {
-    handoffError.value = mapHandoffError(err)
-    if (err instanceof ApiError && err.status === 409) {
-      await selectTicket(ticketStore.currentTicket.ticket_id)
-    }
-  } finally {
-    handoffBusy.value = false
-  }
+  await runHandoffAction(
+    async (ticketId, version) => {
+      await ticketStore.postHandoffMessage(ticketId, {
+        version,
+        request_id: createRequestId(requestUserInfo ? 'reqinfo' : 'msg'),
+        content,
+        visibility: isHandler.value
+          ? requestUserInfo
+            ? 'public'
+            : messageVisibility.value
+          : 'public',
+        request_user_info: isHandler.value ? requestUserInfo : false,
+      })
+      messageContent.value = ''
+      if (isHandler.value) await ticketStore.fetchHandoffQueues()
+    },
+    requestUserInfo ? '已向用户发起补充请求。' : '消息已发送。',
+  )
 }
 async function handleSubmitResolution(): Promise<void> {
-  if (!ticketStore.currentTicket || !currentHandoff.value || handoffBusy.value) return
   const summary = resolutionSummary.value.trim()
   if (!summary) {
     handoffError.value = '请填写解决说明。'
     return
   }
-  handoffBusy.value = true
-  handoffError.value = null
-  handoffNotice.value = null
-  try {
-    await ticketStore.resolveHandoff(ticketStore.currentTicket.ticket_id, {
-      version: currentHandoff.value.version,
-      request_id: createRequestId('resolve'),
-      summary,
-      outcome: resolutionOutcome.value,
-      evidence_refs: [],
-    })
-    resolutionSummary.value = ''
-    handoffNotice.value = '已提交解决说明，等待用户确认。'
-    await ticketStore.fetchHandoffQueues()
-  } catch (err: unknown) {
-    handoffError.value = mapHandoffError(err)
-    if (err instanceof ApiError && err.status === 409) {
-      await selectTicket(ticketStore.currentTicket.ticket_id)
-    }
-  } finally {
-    handoffBusy.value = false
-  }
+  await runHandoffAction(
+    async (ticketId, version) => {
+      await ticketStore.resolveHandoff(ticketId, {
+        version,
+        request_id: createRequestId('resolve'),
+        summary,
+        outcome: resolutionOutcome.value,
+        evidence_refs: [],
+      })
+      resolutionSummary.value = ''
+      await ticketStore.fetchHandoffQueues()
+    },
+    '已提交解决说明，等待用户确认。',
+  )
 }
 async function handleConfirmDecision(decision: 'confirm' | 'reopen'): Promise<void> {
-  if (!ticketStore.currentTicket || !currentHandoff.value || handoffBusy.value) return
-  handoffBusy.value = true
-  handoffError.value = null
-  handoffNotice.value = null
-  try {
-    await ticketStore.confirmHandoff(ticketStore.currentTicket.ticket_id, {
-      version: currentHandoff.value.version,
-      request_id: createRequestId(decision),
-      decision,
-      comment: confirmComment.value.trim() || null,
-    })
-    confirmComment.value = ''
-    handoffNotice.value =
-      decision === 'confirm' ? '已确认问题解决，人工协作闭环完成。' : '已退回原处理人继续处理。'
-  } catch (err: unknown) {
-    handoffError.value = mapHandoffError(err)
-    if (err instanceof ApiError && err.status === 409) {
-      await selectTicket(ticketStore.currentTicket.ticket_id)
-    }
-  } finally {
-    handoffBusy.value = false
-  }
+  await runHandoffAction(
+    async (ticketId, version) => {
+      await ticketStore.confirmHandoff(ticketId, {
+        version,
+        request_id: createRequestId(decision),
+        decision,
+        comment: confirmComment.value.trim() || null,
+      })
+      confirmComment.value = ''
+    },
+    decision === 'confirm' ? '已确认问题解决，人工协作闭环完成。' : '已退回原处理人继续处理。',
+  )
 }
 async function handleCreateTicket(): Promise<void> {
   submitError.value = null
@@ -689,7 +694,12 @@ async function handleCreateTicket(): Promise<void> {
                   class="notice warning"
                   role="alert"
                 >
-                  存在未核清的写入操作：请核对实际状态并保留证据引用，不能标记为“业务已完成”。
+                  <div>
+                    <strong>存在未核清的写入操作：</strong>请先核对下游实际状态并保留证据，选择“已人工核对”（提交后将同步更新操作账本状态）或“无法完成”，不能标记为“业务已完成”。
+                    <p v-if="unverifiedOperationIds.length" class="mono">
+                      待核对操作 ID：{{ unverifiedOperationIds.join('、') }}
+                    </p>
+                  </div>
                 </div>
                 <dl class="handoff-grid">
                   <div>
@@ -706,7 +716,16 @@ async function handleCreateTicket(): Promise<void> {
                   </div>
                   <div>
                     <dt>转人工原因</dt>
-                    <dd>{{ currentHandoff.escalation_reason || '自动流程已升级' }}</dd>
+                    <dd>
+                      <span>{{ escalationReasonInfo.label }}</span>
+                      <span
+                        v-if="escalationReasonInfo.detail"
+                        class="mono muted"
+                        style="display: block; margin-top: 2px"
+                      >
+                        {{ escalationReasonInfo.detail }}
+                      </span>
+                    </dd>
                   </div>
                   <div>
                     <dt>建议下一步</dt>

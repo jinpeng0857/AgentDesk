@@ -17,3 +17,4 @@ class GraphContext:
     settings: AppSettings
     tool_executor: Any | None = None
     session_factory: Any | None = None
+    redis: Any | None = None

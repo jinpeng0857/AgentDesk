@@ -17,13 +17,13 @@ from fastapi import FastAPI
 
 from backend.api import approvals, auth, eval, health, tickets
 from backend.api.errors import ApiError, api_error_handler, authentication_error_handler
-from backend.api.stubs import ContractStubError, contract_stub_exception_handler
 from backend.auth.jwt import AuthenticationError
 from backend.config import AppSettings
 from backend.db.session import async_session_factory, create_async_engine_from_settings
 from backend.jobs.serialization import json_job_deserializer, json_job_serializer
 
-OPENAPI_STATUS = "phase-1-partial"
+# Implementation status of workflow routes only; does not represent formal acceptance sign-off.
+OPENAPI_STATUS = "full-workflow"
 
 
 class AgentDeskFastAPI(FastAPI):
@@ -59,8 +59,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         title="AgentDesk API",
         version="0.3.0",
         description=(
-            "AgentDesk phase 1 read-only slice. Business write tools remain disabled "
-            "until phase 2."
+            "AgentDesk IT Service Desk multi-agent workflow API. "
+            "x-agentdesk-status='full-workflow' reflects route implementation status only "
+            "and does not imply formal acceptance sign-off."
         ),
         lifespan=lifespan,
     )
@@ -70,7 +71,6 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     application.add_exception_handler(ApiError, api_error_handler)
     application.add_exception_handler(AuthenticationError, authentication_error_handler)
-    application.add_exception_handler(ContractStubError, contract_stub_exception_handler)
 
     application.include_router(auth.router)
     application.include_router(tickets.router)

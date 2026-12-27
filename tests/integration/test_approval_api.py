@@ -314,12 +314,14 @@ async def test_approver_can_reject_without_resume_outbox(
         assert rec.version == 2
         assert rec.approver_id == APPROVER_ID
 
-        # No resume outbox record
+        # Rejection enqueues resume_ticket so Worker converges LangGraph to rejected
         dedupe = resume_job_id(approval_id, 2)
         outbox_res = await session.execute(
             select(JobOutboxRecord).where(JobOutboxRecord.dedupe_key == dedupe)
         )
-        assert outbox_res.scalar_one_or_none() is None
+        outbox_rec = outbox_res.scalar_one_or_none()
+        assert outbox_rec is not None
+        assert outbox_rec.job_name == "resume_ticket"
 
 
 async def test_concurrent_decisions_race_condition_occ(

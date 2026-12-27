@@ -282,6 +282,7 @@ async def test_refund_gateway_medium_auto_executes_199_99_usd(
             owner_id="user-requester-001",
             status="paid",
             version=1,
+            refundable_amount=Decimal("500.00"),
         )
 
         result = await executor.execute(
@@ -356,6 +357,7 @@ async def test_refund_gateway_high_blocked_200_00_usd_without_approval(
             owner_id="user-requester-001",
             status="paid",
             version=1,
+            refundable_amount=Decimal("500.00"),
         )
 
         result = await executor.execute(
@@ -429,6 +431,7 @@ async def test_refund_gateway_high_succeeds_with_valid_approval(
             owner_id="user-requester-001",
             status="paid",
             version=1,
+            refundable_amount=Decimal("500.00"),
         )
 
         approval = ApprovalSnapshot(
@@ -493,6 +496,7 @@ async def test_refund_gateway_idempotent_replay_and_concurrency(
         owner_id="user-requester-001",
         status="paid",
         version=1,
+        refundable_amount=Decimal("500.00"),
     )
 
     # 1. First execution -> SUCCEEDED

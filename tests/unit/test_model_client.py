@@ -291,8 +291,11 @@ async def test_json_object_fallback_includes_schema_in_repair_prompt() -> None:
         messages=MESSAGES, output_model=RoutingDecision, config=CONFIG
     )
 
-    assert len(seen) == 4
-    repair_body = request_body(seen[3])
+    # 1st attempt: json_schema -> 400; 2nd: json_object -> "{}";
+    # 3rd (repair): skips json_schema via cache and sends json_object directly.
+    assert len(seen) == 3
+    repair_body = request_body(seen[2])
+    assert repair_body["response_format"] == {"type": "json_object"}
     repair_messages = json.dumps(repair_body["messages"])
     assert "next_agent" in repair_messages
     assert "reason_code" in repair_messages
@@ -506,3 +509,49 @@ def test_only_transport_errors_are_retryable() -> None:
     from backend.integrations import model_client
 
     assert (ModelTransportError,) == model_client.RETRYABLE_ERRORS
+
+
+async def test_adapter_accumulates_reported_token_usage() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-usage",
+                "object": "chat.completion",
+                "created": 1_700_000_000,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(ROUTING_PAYLOAD),
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 35,
+                    "total_tokens": 155,
+                },
+            },
+        )
+
+    client = adapter(handler)
+    await client.complete_structured(
+        messages=MESSAGES, output_model=RoutingDecision, config=CONFIG
+    )
+    await client.complete_structured(
+        messages=MESSAGES, output_model=RoutingDecision, config=CONFIG
+    )
+
+    usage = client.usage_snapshot()
+    assert usage.prompt_tokens == 240
+    assert usage.completion_tokens == 70
+    assert usage.total_tokens == 310
+    assert usage.call_count == 2
+    assert usage.usage_reported_calls == 2
+
+    client.reset_usage()
+    assert client.usage_snapshot().total_tokens == 0

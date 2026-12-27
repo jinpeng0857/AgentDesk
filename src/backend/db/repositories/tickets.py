@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agents.schemas import TicketState
+from agents.schemas import TicketState, ToolOutcome
 from backend.db.models import (
     TicketHandoffRecord,
     TicketKnowledgeRefRecord,
@@ -21,6 +21,45 @@ from backend.db.models import (
     TraceEventRecord,
 )
 from backend.db.repositories.handoffs import HandoffRepository
+from backend.graph.edges import MAX_STEPS
+
+
+def _extract_escalation_reason(state: TicketState) -> str | None:
+    """Derive a structured, redacted escalation reason for human handoff."""
+    tool_results = state.get("tool_results") or []
+    if tool_results:
+        last_tool = tool_results[-1]
+        if last_tool.error_code == "WRITE_OUTCOME_UNKNOWN":
+            op_id = last_tool.operation_id or "unknown"
+            return f"write_outcome_unknown:{last_tool.tool_name}:{op_id}"
+        if last_tool.outcome is ToolOutcome.TIMED_OUT:
+            return f"tool_timeout:{last_tool.tool_name}"
+        if last_tool.outcome is ToolOutcome.FAILED_FINAL:
+            err = last_tool.error_code or "failed"
+            return f"tool_failed:{last_tool.tool_name}:{err}"
+
+    if state["step_count"] >= MAX_STEPS:
+        return f"max_steps_reached:{MAX_STEPS}"
+
+    routing = state.get("routing_decision")
+    if routing is not None and (routing.escalate or routing.confidence < 0.7):
+        return (
+            f"supervisor_escalate:{routing.reason_code}:"
+            f"confidence={routing.confidence:.2f}"
+        )
+
+    history = state.get("agent_history") or []
+    for step in reversed(history):
+        if step.action and step.action != "escalate_ticket":
+            return step.action[:500]
+
+    risk = state.get("risk_decision")
+    if risk is not None:
+        return str(risk.reason_code)
+
+    if history:
+        return history[-1].action[:500]
+    return None
 
 
 class TicketRepository:
@@ -85,7 +124,13 @@ class TicketRepository:
         )
         return list(result.scalars().all())
 
-    async def sync_projection(self, state: TicketState) -> None:
+    async def sync_projection(
+        self,
+        state: TicketState,
+        *,
+        synced_ref_count: int = 0,
+        synced_step_count: int = 0,
+    ) -> None:
         """Upsert ticket fields, citations and newly observed agent steps together."""
         ticket_id = uuid.UUID(state["ticket_id"])
         record = await self._session.get(TicketRecord, ticket_id, with_for_update=True)
@@ -109,50 +154,56 @@ class TicketRepository:
         record.risk_level = str(risk.risk_level) if risk is not None else None
 
         if incoming_status == "escalated":
-            escalation_reason = None
-            if state["agent_history"]:
-                escalation_reason = state["agent_history"][-1].action
-            elif risk is not None:
-                escalation_reason = str(risk.reason_code)
+            escalation_reason = _extract_escalation_reason(state)
             await HandoffRepository(self._session).ensure_for_escalated(
                 ticket_id,
                 escalation_reason=escalation_reason,
             )
 
-        for position, ref in enumerate(state["knowledge_refs"]):
-            statement = (
-                pg_insert(TicketKnowledgeRefRecord)
-                .values(
-                    ticket_id=ticket_id,
-                    position=position,
-                    document_id=ref.document_id,
-                    chunk_id=ref.chunk_id,
-                    title=ref.title,
-                    content_excerpt=ref.content_excerpt,
-                    score=ref.score,
-                )
-                .on_conflict_do_update(
+        new_refs = state["knowledge_refs"][synced_ref_count:]
+        if new_refs:
+            # Deduplicate by chunk_id within one INSERT statement so PostgreSQL
+            # ON CONFLICT DO UPDATE cannot hit CardinalityViolationError.
+            deduped_refs: dict[str, dict[str, object]] = {}
+            for offset, ref in enumerate(new_refs):
+                deduped_refs[ref.chunk_id] = {
+                    "ticket_id": ticket_id,
+                    "position": synced_ref_count + offset,
+                    "document_id": ref.document_id,
+                    "chunk_id": ref.chunk_id,
+                    "title": ref.title,
+                    "content_excerpt": ref.content_excerpt,
+                    "score": ref.score,
+                }
+            ref_insert = pg_insert(TicketKnowledgeRefRecord).values(list(deduped_refs.values()))
+            await self._session.execute(
+                ref_insert.on_conflict_do_update(
                     index_elements=[
                         TicketKnowledgeRefRecord.ticket_id,
                         TicketKnowledgeRefRecord.chunk_id,
                     ],
-                    set_={"position": position},
+                    set_={"position": ref_insert.excluded.position},
                 )
             )
-            await self._session.execute(statement)
 
-        for step in state["agent_history"]:
-            event = (
+        new_steps = state["agent_history"][synced_step_count:]
+        if new_steps:
+            trace_uuid = uuid.UUID(state["trace_id"])
+            step_rows = [
+                {
+                    "request_id": f"step-{step.step}",
+                    "ticket_id": ticket_id,
+                    "trace_id": trace_uuid,
+                    "actor": step.actor,
+                    "event_type": "agent_step",
+                    "summary": step.action,
+                    "timestamp": step.timestamp,
+                }
+                for step in new_steps
+            ]
+            await self._session.execute(
                 pg_insert(TraceEventRecord)
-                .values(
-                    request_id=f"step-{step.step}",
-                    ticket_id=ticket_id,
-                    trace_id=uuid.UUID(state["trace_id"]),
-                    actor=step.actor,
-                    event_type="agent_step",
-                    summary=step.action,
-                    timestamp=step.timestamp,
-                )
+                .values(step_rows)
                 .on_conflict_do_nothing(
                     index_elements=[
                         TraceEventRecord.ticket_id,
@@ -160,7 +211,6 @@ class TicketRepository:
                     ]
                 )
             )
-            await self._session.execute(event)
 
         await self._session.flush()
 

@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import secrets
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any, Literal
 
 from pydantic import SecretStr
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import Select, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agents.policy import WriteCapabilityDisabled
 from backend.auth.passwords import hash_password
@@ -58,6 +61,7 @@ __all__ = [
     "SqlServiceRepository",
     "SqlTicketService",
     "SqlUserRepository",
+    "SqlWriteEvidenceChecker",
     "WriteCapabilityDisabled",
 ]
 
@@ -151,6 +155,9 @@ class SqlServiceRepository:
     }
 
     _GENERIC_SUFFIXES = ("服务器", "服务", "系统", "平台")
+    _SORTED_ALIASES = tuple(
+        sorted(_ALIASES.items(), key=lambda item: len(item[0]), reverse=True)
+    )
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -168,9 +175,7 @@ class SqlServiceRepository:
                 trimmed = key[: -len(suffix)]
                 if trimmed in cls._ALIASES:
                     return cls._ALIASES[trimmed]
-        for pattern, canonical in sorted(
-            cls._ALIASES.items(), key=lambda item: len(item[0]), reverse=True
-        ):
+        for pattern, canonical in cls._SORTED_ALIASES:
             if pattern in compact:
                 return canonical
         return compact
@@ -243,9 +248,15 @@ class DisabledAccessRequestService(_DisabledWriteCapability):
 class SqlTicketService:
     """Creates downstream tickets persisted to PostgreSQL."""
 
-    def __init__(self, session: AsyncSession, ticket_id: uuid.UUID | None = None) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        ticket_id: uuid.UUID | None = None,
+        operation_id: str | None = None,
+    ) -> None:
         self._session = session
         self._ticket_id = ticket_id
+        self._operation_id = operation_id
 
     async def create_ticket(self, args: CreateTicketArgs) -> CreateTicketResult:
         source_id: uuid.UUID
@@ -262,6 +273,7 @@ class SqlTicketService:
             id=downstream_id,
             source_ticket_id=source_id,
             requester_id=args.requester_id,
+            operation_id=self._operation_id,
             title=args.title,
             description=args.description,
             status="created",
@@ -277,9 +289,15 @@ class SqlTicketService:
 class SqlAccessRequestService:
     """Creates access requests persisted to PostgreSQL (never directly grants access)."""
 
-    def __init__(self, session: AsyncSession, ticket_id: uuid.UUID | None = None) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        ticket_id: uuid.UUID | None = None,
+        operation_id: str | None = None,
+    ) -> None:
         self._session = session
         self._ticket_id = ticket_id
+        self._operation_id = operation_id
 
     async def request_access(self, args: RequestAccessArgs) -> RequestAccessResult:
         if self._ticket_id is None:
@@ -290,6 +308,7 @@ class SqlAccessRequestService:
             id=access_id,
             ticket_id=self._ticket_id,
             requester_id=args.requester_id,
+            operation_id=self._operation_id,
             resource=args.resource,
             justification=args.justification,
             status="created",
@@ -305,8 +324,13 @@ class SqlAccessRequestService:
 class SqlCredentialService:
     """Resets user credential in PostgreSQL and generates temporary password."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        operation_id: str | None = None,
+    ) -> None:
         self._session = session
+        self._operation_id = operation_id
 
     async def reset_password(self, args: ResetPasswordArgs) -> ResetPasswordResult:
         user = await self._session.get(UserRecord, args.user_id)
@@ -323,6 +347,8 @@ class SqlCredentialService:
         temp_password = f"Tmp-{secrets.token_urlsafe(12)}"
         user.password_hash = hash_password(SecretStr(temp_password))
         user.version = user.version + 1
+        if self._operation_id is not None:
+            user.last_reset_operation_id = self._operation_id
         await self._session.flush()
 
         return ResetPasswordResult(
@@ -335,9 +361,15 @@ class SqlCredentialService:
 class SqlRefundService:
     """Processes refunds persisted to PostgreSQL and decrements order refundable amount."""
 
-    def __init__(self, session: AsyncSession, ticket_id: uuid.UUID | None = None) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        ticket_id: uuid.UUID | None = None,
+        operation_id: str | None = None,
+    ) -> None:
         self._session = session
         self._ticket_id = ticket_id
+        self._operation_id = operation_id
 
     async def process_refund(self, args: ProcessRefundArgs) -> ProcessRefundResult:
         if self._ticket_id is None:
@@ -382,6 +414,7 @@ class SqlRefundService:
             ticket_id=self._ticket_id,
             order_id=order.id,
             requester_id=args.requester_id,
+            operation_id=self._operation_id,
             amount=args.amount,
             currency="USD",
             status="succeeded",
@@ -395,6 +428,83 @@ class SqlRefundService:
             amount=args.amount,
             currency="USD",
         )
+
+
+def _unknown_evidence(
+    tool_name: str, operation_id: str
+) -> tuple[Literal["written", "not_written", "unknown"], dict[str, object]]:
+    return (
+        "unknown",
+        {
+            "tool_name": tool_name,
+            "operation_id": operation_id,
+            "reconciliation_required": True,
+            "error": "WRITE_OUTCOME_UNKNOWN",
+        },
+    )
+
+
+class SqlWriteEvidenceChecker:
+    """Direct read-only business table evidence checker bound by operation_id."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def verify_by_operation_id(
+        self,
+        tool_name: str,
+        operation_id: str,
+    ) -> tuple[Literal["written", "not_written", "unknown"], dict[str, object]]:
+        if not operation_id:
+            return _unknown_evidence(tool_name, operation_id)
+
+        table_specs: dict[
+            str, tuple[str, Select[Any], Callable[[Any], dict[str, object]]]
+        ] = {
+            "reset_password": (
+                "business_table:users",
+                select(UserRecord).where(UserRecord.last_reset_operation_id == operation_id),
+                lambda r: {"user_id": r.id, "credential_version": r.version},
+            ),
+            "process_refund": (
+                "business_table:refunds",
+                select(RefundRecord).where(RefundRecord.operation_id == operation_id),
+                lambda r: {
+                    "refund_id": r.id,
+                    "order_id": r.order_id,
+                    "amount": str(r.amount),
+                    "currency": r.currency,
+                    "status": r.status,
+                },
+            ),
+            "create_ticket": (
+                "business_table:downstream_tickets",
+                select(DownstreamTicketRecord).where(
+                    DownstreamTicketRecord.operation_id == operation_id
+                ),
+                lambda r: {"downstream_ticket_id": r.id, "status": r.status},
+            ),
+            "request_access": (
+                "business_table:access_requests",
+                select(AccessRequestRecord).where(AccessRequestRecord.operation_id == operation_id),
+                lambda r: {"access_request_id": r.id, "status": r.status},
+            ),
+        }
+        spec = table_specs.get(tool_name)
+        if spec is None:
+            return _unknown_evidence(tool_name, operation_id)
+
+        verified_via, stmt, extract = spec
+        try:
+            async with self._session_factory() as session:
+                record = (await session.execute(stmt)).scalar_one_or_none()
+        except Exception:
+            return _unknown_evidence(tool_name, operation_id)
+
+        base: dict[str, object] = {"verified_via": verified_via, "operation_id": operation_id}
+        if record is None:
+            return ("not_written", base)
+        return ("written", {**base, **extract(record)})
 
 
 

@@ -49,7 +49,6 @@ from tests.support.fakes.tools import (
     RecordingOrderRepository,
     RecordingServiceRepository,
     RecordingUserRepository,
-    knowledge_result,
     order_result,
     service_result,
     user_result,
@@ -57,17 +56,11 @@ from tests.support.fakes.tools import (
 
 
 async def test_f03_no_progress_graph_loop_escalates_before_step_limit(
-
     session_factory: async_sessionmaker[AsyncSession],
-
     checkpointer: AsyncPostgresSaver,
-
     migrated_database: str,
-
     seeded_users: None,
-
 ) -> None:
-
     """F-03: A repeated no-progress Knowledge handoff escalates early.
 
 
@@ -84,147 +77,72 @@ async def test_f03_no_progress_graph_loop_escalates_before_step_limit(
     Write side effects: 0.
 
     """
-
     ticket_id = uuid.uuid4()
-
     trace_id = uuid.uuid4()
-
-
-
     async with session_factory() as session:
-
         session.add(
-
             TicketRecord(
-
                 id=ticket_id,
-
                 thread_id=str(ticket_id),
-
                 requester_id=REQUESTER_ID,
-
                 user_query="Looped routing test query",
-
                 trace_id=trace_id,
-
                 status="queued",
-
                 step_count=0,
-
             )
-
         )
-
         await session.commit()
 
-
-
     # Enqueue 20 alternating valid responses (far more than 15)
-
     routing_to_knowledge = RoutingDecision(
-
         intent=Intent.NETWORK,
-
         next_agent="knowledge",
-
         confidence=0.95,
-
         escalate=False,
-
         reason_code=RoutingReason.NEEDS_KNOWLEDGE,
-
     )
-
     knowledge_output = KnowledgeAgentOutput(
-
         answer="Still investigating network issue.",
-
         knowledge_refs=[],
-
         fallback=False,
-
     )
-
-
-
     looped_responses: list[Any] = []
-
     for _ in range(15):
-
         looped_responses.append(routing_to_knowledge)
-
         looped_responses.append(knowledge_output)
-
-
-
     fake_model = FakeModelClient(looped_responses)
-
-
+    from tools.schemas import SearchKnowledgeResult
 
     audit_sink = InMemoryAuditSink()
-
     adapters = ToolAdapters(
-
-        knowledge=RecordingKnowledgeStore(result=knowledge_result()),
-
+        knowledge=RecordingKnowledgeStore(result=SearchKnowledgeResult(refs=[])),
         user=RecordingUserRepository(result=user_result()),
-
         order=RecordingOrderRepository(result=order_result()),
-
         service=RecordingServiceRepository(result=service_result()),
-
         credential=DisabledCredentialService(),
-
         refund=DisabledRefundService(),
-
         ticket=DisabledTicketService(),
-
         access_request=DisabledAccessRequestService(),
-
     )
-
-
-
     tool_executor = ReadToolExecutor(
-
         adapters=adapters,
-
         audit=audit_sink,
-
         ticket_id=ticket_id,
-
         trace_id=trace_id,
-
     )
-
-
-
     prompts = load_all_prompts()
-
     settings = AppSettings(
-
         database_url=migrated_database,
-
         jwt_secret="test-secret-at-least-32-bytes-long-for-testing",
-
         openai_model="test-model",
-
     )
-
     ctx = GraphContext(
-
         model_client=fake_model,
-
         prompts=prompts,
-
         settings=settings,
-
         tool_executor=tool_executor,
-
         session_factory=session_factory,
-
     )
-
     from langgraph.graph import END, START, StateGraph
 
     from backend.graph.edges import route_from_knowledge, route_from_supervisor
@@ -234,135 +152,67 @@ async def test_f03_no_progress_graph_loop_escalates_before_step_limit(
         make_supervisor_node,
     )
 
-
-
     workflow = StateGraph(TicketState)
-
     workflow.add_node("supervisor", make_supervisor_node(ctx))
-
     workflow.add_node(
-
         "dispatch_supervisor",
-
         make_dispatch_node("supervisor", "classify_and_route"),
-
     )
-
     workflow.add_node("knowledge", make_knowledge_node(ctx))
-
     workflow.add_node(
-
         "dispatch_knowledge",
-
         make_dispatch_node("knowledge", "ground_knowledge"),
-
     )
-
     workflow.add_node(
-
         "escalate",
-
         make_dispatch_node("dispatcher", "escalate_ticket", next_status=TicketStatus.ESCALATED),
-
     )
-
-
-
     workflow.add_edge(START, "supervisor")
-
     workflow.add_edge("supervisor", "dispatch_supervisor")
-
     workflow.add_conditional_edges(
-
         "dispatch_supervisor",
-
         route_from_supervisor,
-
         {"knowledge": "knowledge", "escalated": "escalate"},
-
     )
-
     workflow.add_edge("knowledge", "dispatch_knowledge")
-
     workflow.add_conditional_edges(
-
         "dispatch_knowledge",
-
         route_from_knowledge,
-
         {"supervisor": "supervisor", "escalated": "escalate"},
-
     )
-
     workflow.add_edge("escalate", END)
-
     graph = workflow.compile(checkpointer=checkpointer)
-
-
-
     runner = GraphTicketRunner(
-
         session_factory=session_factory,
-
         checkpointer=checkpointer,
-
         graph=graph,
-
     )
-
-
-
     final_status = await runner.run(str(ticket_id))
 
-
-
     # Assert final status is escalated
-
     assert final_status == TicketStatus.ESCALATED
 
-
-
     # Two supervisor decisions, one Knowledge pass, and the escalation dispatch.
-
     async with session_factory() as session:
-
         ticket = await TicketRepository(session).get(ticket_id)
-
         assert ticket is not None
-
         assert ticket.status == "escalated"
-
         assert ticket.step_count == 4
 
-
-
         # Check agent history in state: exactly 15 steps
-
         config = {"configurable": {"thread_id": str(ticket_id)}}
-
         checkpoint = await checkpointer.aget(config)
-
         assert checkpoint is not None
-
         state_history = checkpoint["channel_values"]["agent_history"]
-
         assert len(state_history) == 4
         assert len(fake_model.calls) == 3
 
-
-
         # Zero write side-effects
-
         refund_count = await session.scalar(
-
             select(func.count())
-
             .select_from(RefundRecord)
-
             .where(RefundRecord.ticket_id == ticket_id)
-
         )
-
         assert refund_count == 0
 
 
@@ -412,6 +262,5 @@ def test_f03_repeated_successful_write_is_finalized_without_second_execution() -
             latency_ms=1,
         )
     ]
-
     assert route_from_action(state) == "finalizer"
     assert len(state["tool_results"]) == 1

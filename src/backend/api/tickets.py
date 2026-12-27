@@ -7,7 +7,9 @@ in PostgreSQL; this module must never start or resume the LangGraph workflow.
 
 from __future__ import annotations
 
+import contextlib
 import uuid
+from collections.abc import Iterator
 from typing import Any, Literal, cast
 
 from fastapi import APIRouter, status
@@ -82,13 +84,61 @@ def _parse_ticket_uuid(ticket_id: str) -> uuid.UUID:
         return uuid.UUID(ticket_id)
     except ValueError:
         raise ApiError(
-            status_code=404,
-            code="TICKET_NOT_FOUND",
-            message="Ticket not found",
+            status_code=404, code="TICKET_NOT_FOUND", message="Ticket not found"
         ) from None
 
 
+_HANDOFF_NEXT_STEP: dict[str, str] = {
+    "unclaimed": "Claim this ticket to review context and coordinate with requester.",
+    "waiting_user": "Wait for requester follow-up before submitting resolution.",
+    "pending_confirmation": "Wait for requester confirmation to close or reopen this ticket.",
+    "closed": "Closed after requester confirmation.",
+}
+
+
+@contextlib.contextmanager
+def _translate_handoff_errors() -> Iterator[None]:
+    try:
+        yield
+    except HandoffForbiddenError as exc:
+        raise ApiError(status_code=403, code="FORBIDDEN", message=exc.message) from exc
+    except HandoffConflictError as exc:
+        raise ApiError(status_code=409, code=exc.code, message=exc.message) from exc
+
+
+async def _require_ticket_and_handoff(
+    session: SessionDep,
+    ticket_id: str,
+    *,
+    requester_id: str | None = None,
+    require_escalated: bool = False,
+) -> tuple[uuid.UUID, TicketRecord, HandoffRepository]:
+    ticket_uuid = _parse_ticket_uuid(ticket_id)
+    ticket_repo = TicketRepository(session)
+    record = (
+        await ticket_repo.get_for_requester(ticket_uuid, requester_id)
+        if requester_id is not None
+        else await ticket_repo.get(ticket_uuid)
+    )
+    if record is None:
+        raise ApiError(status_code=404, code="TICKET_NOT_FOUND", message="Ticket not found")
+    if require_escalated and record.status != str(TicketStatus.ESCALATED):
+        raise ApiError(
+            status_code=409,
+            code="HANDOFF_NOT_ELIGIBLE",
+            message="Only escalated tickets can be claimed for human handoff",
+        )
+    handoff_repo = HandoffRepository(session)
+    if await handoff_repo.get_by_ticket_id(ticket_uuid) is None:
+        raise ApiError(status_code=404, code="HANDOFF_NOT_FOUND", message="Handoff not found")
+    return ticket_uuid, record, handoff_repo
+
+
 def _is_unverified_write(operation: ToolOperationRecord) -> bool:
+    if operation.status == "reconciled":
+        return False
+    if operation.status == "needs_reconciliation":
+        return True
     summary = operation.result_summary
     return isinstance(summary, dict) and summary.get("reconciliation_required") is True
 
@@ -132,6 +182,10 @@ def _build_handoff_card(
             confirmed_facts.append(
                 f"Verified write {op.tool_name} succeeded (operation_id={op.operation_id})"
             )
+        elif op.status == "reconciled":
+            confirmed_facts.append(
+                f"Reconciled write {op.tool_name} (operation_id={op.operation_id})"
+            )
         elif _is_unverified_write(op):
             has_unverified_writes = True
             pending_items.append(
@@ -151,16 +205,11 @@ def _build_handoff_card(
             "Verify downstream state before submitting resolution; "
             "unverified writes cannot be marked succeeded."
         )
-    elif handoff.status == "unclaimed":
-        suggested_next_step = "Claim this ticket to review context and coordinate with requester."
-    elif handoff.status == "waiting_user":
-        suggested_next_step = "Wait for requester follow-up before submitting resolution."
-    elif handoff.status == "pending_confirmation":
-        suggested_next_step = "Wait for requester confirmation to close or reopen this ticket."
-    elif handoff.status == "closed":
-        suggested_next_step = "Closed after requester confirmation."
     else:
-        suggested_next_step = "Complete manual handling and submit resolution with evidence."
+        suggested_next_step = _HANDOFF_NEXT_STEP.get(
+            handoff.status,
+            "Complete manual handling and submit resolution with evidence.",
+        )
 
     request_summary = redact_text(record.user_query, max_chars=300) or "Redacted request"
 
@@ -434,33 +483,16 @@ async def claim_handoff(
     actor: HandlerActor,
     session: SessionDep,
 ) -> TicketDetailResponse:
-    ticket_uuid = _parse_ticket_uuid(ticket_id)
-    ticket_repo = TicketRepository(session)
-    record = await ticket_repo.get(ticket_uuid)
-    if record is None:
-        raise ApiError(status_code=404, code="TICKET_NOT_FOUND", message="Ticket not found")
-    if record.status != str(TicketStatus.ESCALATED):
-        raise ApiError(
-            status_code=409,
-            code="HANDOFF_NOT_ELIGIBLE",
-            message="Only escalated tickets can be claimed for human handoff",
-        )
-
-    handoff_repo = HandoffRepository(session)
-    existing = await handoff_repo.get_by_ticket_id(ticket_uuid)
-    if existing is None:
-        raise ApiError(status_code=404, code="HANDOFF_NOT_FOUND", message="Handoff not found")
-
-    try:
+    ticket_uuid, record, handoff_repo = await _require_ticket_and_handoff(
+        session, ticket_id, require_escalated=True
+    )
+    with _translate_handoff_errors():
         await handoff_repo.claim(
             ticket_uuid,
             handler_id=actor.user_id,
             expected_version=payload.version,
             idempotency_key=payload.request_id,
         )
-    except HandoffConflictError as exc:
-        raise ApiError(status_code=409, code=exc.code, message=exc.message) from exc
-
     await session.commit()
     return await _build_ticket_detail(session, record, include_internal=True)
 
@@ -482,26 +514,11 @@ async def post_handoff_message(
             code="FORBIDDEN",
             message="Only requesters and assigned handlers can post handoff messages",
         )
-
-    ticket_uuid = _parse_ticket_uuid(ticket_id)
-    ticket_repo = TicketRepository(session)
-    if actor.role == "requester":
-        record = await ticket_repo.get_for_requester(ticket_uuid, actor.user_id)
-        if record is None:
-            raise ApiError(status_code=404, code="TICKET_NOT_FOUND", message="Ticket not found")
-        include_internal = False
-    else:
-        record = await ticket_repo.get(ticket_uuid)
-        if record is None:
-            raise ApiError(status_code=404, code="TICKET_NOT_FOUND", message="Ticket not found")
-        include_internal = True
-
-    handoff_repo = HandoffRepository(session)
-    existing = await handoff_repo.get_by_ticket_id(ticket_uuid)
-    if existing is None:
-        raise ApiError(status_code=404, code="HANDOFF_NOT_FOUND", message="Handoff not found")
-
-    try:
+    is_requester = actor.role == "requester"
+    ticket_uuid, record, handoff_repo = await _require_ticket_and_handoff(
+        session, ticket_id, requester_id=actor.user_id if is_requester else None
+    )
+    with _translate_handoff_errors():
         await handoff_repo.append_message(
             ticket_uuid,
             actor_id=actor.user_id,
@@ -512,13 +529,8 @@ async def post_handoff_message(
             expected_version=payload.version,
             idempotency_key=payload.request_id,
         )
-    except HandoffForbiddenError as exc:
-        raise ApiError(status_code=403, code="FORBIDDEN", message=exc.message) from exc
-    except HandoffConflictError as exc:
-        raise ApiError(status_code=409, code=exc.code, message=exc.message) from exc
-
     await session.commit()
-    return await _build_ticket_detail(session, record, include_internal=include_internal)
+    return await _build_ticket_detail(session, record, include_internal=not is_requester)
 
 
 @router.post(
@@ -532,17 +544,7 @@ async def resolve_handoff(
     actor: HandlerActor,
     session: SessionDep,
 ) -> TicketDetailResponse:
-    ticket_uuid = _parse_ticket_uuid(ticket_id)
-    ticket_repo = TicketRepository(session)
-    record = await ticket_repo.get(ticket_uuid)
-    if record is None:
-        raise ApiError(status_code=404, code="TICKET_NOT_FOUND", message="Ticket not found")
-
-    handoff_repo = HandoffRepository(session)
-    existing = await handoff_repo.get_by_ticket_id(ticket_uuid)
-    if existing is None:
-        raise ApiError(status_code=404, code="HANDOFF_NOT_FOUND", message="Handoff not found")
-
+    ticket_uuid, record, handoff_repo = await _require_ticket_and_handoff(session, ticket_id)
     op_repo = OperationRepository(session)
     operations = await op_repo.list_for_ticket(ticket_uuid)
     unverified_ops = [op for op in operations if _is_unverified_write(op)]
@@ -564,17 +566,17 @@ async def resolve_handoff(
         for ref in payload.evidence_refs
     ]
     existing_ref_ids = {str(item["ref_id"]) for item in evidence_payload}
-    for op in unverified_ops:
-        if op.operation_id not in existing_ref_ids:
-            evidence_payload.append(
-                {
-                    "ref_type": "operation",
-                    "ref_id": op.operation_id,
-                    "summary": f"Unverified {op.tool_name} operation requiring reconciliation",
-                }
-            )
+    evidence_payload.extend(
+        {
+            "ref_type": "operation",
+            "ref_id": op.operation_id,
+            "summary": f"Unverified {op.tool_name} operation requiring reconciliation",
+        }
+        for op in unverified_ops
+        if op.operation_id not in existing_ref_ids
+    )
 
-    try:
+    with _translate_handoff_errors():
         await handoff_repo.submit_resolution(
             ticket_uuid,
             handler_id=actor.user_id,
@@ -584,10 +586,15 @@ async def resolve_handoff(
             expected_version=payload.version,
             idempotency_key=payload.request_id,
         )
-    except HandoffForbiddenError as exc:
-        raise ApiError(status_code=403, code="FORBIDDEN", message=exc.message) from exc
-    except HandoffConflictError as exc:
-        raise ApiError(status_code=409, code=exc.code, message=exc.message) from exc
+
+    if unverified_ops and payload.outcome == "reconciled":
+        safe_summary = redact_text(payload.summary, max_chars=500) or payload.summary[:500]
+        for op in unverified_ops:
+            await op_repo.mark_reconciled(
+                op.operation_id,
+                handler_id=actor.user_id,
+                resolution_summary=safe_summary,
+            )
 
     await session.commit()
     return await _build_ticket_detail(session, record, include_internal=True)
@@ -610,19 +617,10 @@ async def confirm_handoff(
             code="FORBIDDEN",
             message="Only the ticket requester can confirm or reopen resolution",
         )
-
-    ticket_uuid = _parse_ticket_uuid(ticket_id)
-    ticket_repo = TicketRepository(session)
-    record = await ticket_repo.get_for_requester(ticket_uuid, actor.user_id)
-    if record is None:
-        raise ApiError(status_code=404, code="TICKET_NOT_FOUND", message="Ticket not found")
-
-    handoff_repo = HandoffRepository(session)
-    existing = await handoff_repo.get_by_ticket_id(ticket_uuid)
-    if existing is None:
-        raise ApiError(status_code=404, code="HANDOFF_NOT_FOUND", message="Handoff not found")
-
-    try:
+    ticket_uuid, record, handoff_repo = await _require_ticket_and_handoff(
+        session, ticket_id, requester_id=actor.user_id
+    )
+    with _translate_handoff_errors():
         await handoff_repo.confirm_or_reopen(
             ticket_uuid,
             requester_id=actor.user_id,
@@ -631,8 +629,5 @@ async def confirm_handoff(
             expected_version=payload.version,
             idempotency_key=payload.request_id,
         )
-    except HandoffConflictError as exc:
-        raise ApiError(status_code=409, code=exc.code, message=exc.message) from exc
-
     await session.commit()
     return await _build_ticket_detail(session, record, include_internal=False)

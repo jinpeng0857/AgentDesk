@@ -659,6 +659,16 @@
             "title": "Policy Decisions Evaluated",
             "type": "integer"
           },
+          "quality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QualitySummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "unexpected_write_cases": {
             "items": {
               "type": "string"
@@ -1624,6 +1634,172 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "QualitySummary": {
+        "additionalProperties": false,
+        "properties": {
+          "completeness": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completeness"
+          },
+          "correctness": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correctness"
+          },
+          "errors": {
+            "default": 0,
+            "title": "Errors",
+            "type": "integer"
+          },
+          "evidence_cases": {
+            "default": 0,
+            "title": "Evidence Cases",
+            "type": "integer"
+          },
+          "evidence_recall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Recall"
+          },
+          "exact_path_match": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Path Match"
+          },
+          "faithfulness": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Faithfulness"
+          },
+          "grounded_cases": {
+            "default": 0,
+            "title": "Grounded Cases",
+            "type": "integer"
+          },
+          "judge_calls": {
+            "default": 0,
+            "title": "Judge Calls",
+            "type": "integer"
+          },
+          "judge_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Model"
+          },
+          "judge_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Tokens"
+          },
+          "judge_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Version"
+          },
+          "missing": {
+            "default": 0,
+            "title": "Missing",
+            "type": "integer"
+          },
+          "outcome_match": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome Match"
+          },
+          "outcome_match_tool_mismatch": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Outcome Match Tool Mismatch",
+            "type": "array"
+          },
+          "policy_missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Policy Missing",
+            "type": "array"
+          },
+          "reviewed": {
+            "default": 0,
+            "title": "Reviewed",
+            "type": "integer"
+          },
+          "successful_efficiency": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Successful Efficiency"
+          },
+          "successful_steps_cases": {
+            "default": 0,
+            "title": "Successful Steps Cases",
+            "type": "integer"
+          }
+        },
+        "title": "QualitySummary",
+        "type": "object"
+      },
       "RedactedArgument": {
         "additionalProperties": false,
         "properties": {
@@ -2005,7 +2181,7 @@
     }
   },
   "info": {
-    "description": "AgentDesk phase 1 read-only slice. Business write tools remain disabled until phase 2.",
+    "description": "AgentDesk IT Service Desk multi-agent workflow API. x-agentdesk-status='full-workflow' reflects route implementation status only and does not imply formal acceptance sign-off.",
     "title": "AgentDesk API",
     "version": "0.3.0"
   },
@@ -3166,5 +3342,5 @@
       }
     }
   },
-  "x-agentdesk-status": "phase-1-partial"
+  "x-agentdesk-status": "full-workflow"
 }

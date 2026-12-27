@@ -11,6 +11,7 @@ from typing import Any
 
 from redis.exceptions import RedisError
 
+from backend.db.repositories.approvals import ApprovalRepository
 from backend.db.repositories.outbox import OutboxRepository
 from backend.jobs.tickets import RESUME_TICKET_JOB, START_TICKET_JOB, start_job_id, worker_context
 
@@ -59,3 +60,14 @@ async def dispatch_outbox(ctx: dict[str, Any]) -> int:
         await session.commit()
 
     return published
+
+
+async def reap_expired_approvals(ctx: dict[str, Any]) -> int:
+    """Periodic worker task converging overdue pending approvals and tickets to expired."""
+    context = worker_context(ctx)
+    async with context.session_factory() as session:
+        repo = ApprovalRepository(session)
+        expired = await repo.expire_pending_and_sync_tickets()
+        if expired:
+            await session.commit()
+        return len(expired)

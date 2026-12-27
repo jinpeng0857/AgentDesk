@@ -225,7 +225,7 @@ async def test_real_order_read_returns_a_decimal_and_is_audited(
     assert result.outcome is ToolOutcome.SUCCEEDED
     assert result.data is not None
     assert result.data.kind == "query_order"
-    assert result.data.refundable_amount == Decimal("50.00")
+    assert result.data.refundable_amount == Decimal("1000.00")
 
     rows = await audit_rows(session_factory, ticket_id)
     assert [row.outcome for row in rows] == ["succeeded"]

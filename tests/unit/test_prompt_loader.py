@@ -21,7 +21,7 @@ EXPECTED_OUTPUT_MODELS = {
     "policy": "PolicyExplanation",
 }
 EXPECTED_PROMPT_VERSIONS = {
-    "supervisor": "1.0.11",
+    "supervisor": "1.0.12",
     "knowledge": "1.0.1",
     "action": "1.0.6",
     "policy": "1.0.0",

@@ -31,6 +31,9 @@ class AppSettings(BaseSettings):
     jwt_issuer: str = "agentdesk"
     jwt_audience: str = "agentdesk-api"
     jwt_ttl_s: int = 900
+    operation_encryption_key: SecretStr | None = None
+    approval_ttl_hours: int = 24
+    redis_lock_ttl_s: int = 30
     openai_api_key: SecretStr | None = None
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = ""
@@ -56,5 +59,19 @@ class AppSettings(BaseSettings):
         lowered = secret.lower()
         if any(marker in lowered for marker in PLACEHOLDER_SECRET_MARKERS):
             raise ConfigurationError("JWT_SECRET must not be a placeholder value")
+        if self.app_env == "production":
+            enc_key = (
+                self.operation_encryption_key.get_secret_value()
+                if self.operation_encryption_key is not None
+                else ""
+            )
+            if not enc_key.strip():
+                raise ConfigurationError(
+                    "OPERATION_ENCRYPTION_KEY must be set in production"
+                )
+            if any(marker in enc_key.lower() for marker in PLACEHOLDER_SECRET_MARKERS):
+                raise ConfigurationError(
+                    "OPERATION_ENCRYPTION_KEY must not be a placeholder value"
+                )
         if require_model and not self.openai_model.strip():
             raise ConfigurationError("OPENAI_MODEL must be set before the worker starts")

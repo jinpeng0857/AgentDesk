@@ -19,12 +19,14 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -63,6 +65,8 @@ TOOL_OPERATION_STATUSES = (
     "failed_retryable",
     "failed_final",
     "rejected",
+    "needs_reconciliation",
+    "reconciled",
 )
 APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired")
 REFUND_STATUSES = ("succeeded", "failed")
@@ -114,6 +118,9 @@ class UserRecord(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     masked_email: Mapped[str] = mapped_column(String(254))
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    last_reset_operation_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now()
     )
@@ -329,12 +336,19 @@ class RefundRecord(Base):
         CheckConstraint("amount > 0", name="refund_amount_positive"),
         CheckConstraint("currency = 'USD'", name="refund_currency_usd"),
         CheckConstraint(_in_list("status", REFUND_STATUSES), name="refund_status_valid"),
+        Index(
+            "ix_refunds_operation_id_unique",
+            "operation_id",
+            unique=True,
+            postgresql_where=text("operation_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id"), index=True)
     order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), index=True)
     requester_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    operation_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     currency: Mapped[str] = mapped_column(String(3), default="USD")
     status: Mapped[str] = mapped_column(String(32), default="succeeded")
@@ -349,11 +363,18 @@ class AccessRequestRecord(Base):
         CheckConstraint(
             _in_list("status", ACCESS_REQUEST_STATUSES), name="access_request_status_valid"
         ),
+        Index(
+            "ix_access_requests_operation_id_unique",
+            "operation_id",
+            unique=True,
+            postgresql_where=text("operation_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id"), index=True)
     requester_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    operation_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     resource: Mapped[str] = mapped_column(String(200))
     justification: Mapped[str] = mapped_column(String(2_000))
     status: Mapped[str] = mapped_column(String(32), default="created")
@@ -369,11 +390,18 @@ class DownstreamTicketRecord(Base):
             _in_list("status", DOWNSTREAM_TICKET_STATUSES),
             name="downstream_ticket_status_valid",
         ),
+        Index(
+            "ix_downstream_tickets_operation_id_unique",
+            "operation_id",
+            unique=True,
+            postgresql_where=text("operation_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     source_ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tickets.id"), index=True)
     requester_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    operation_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     title: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(String(2_000))
     status: Mapped[str] = mapped_column(String(32), default="created")

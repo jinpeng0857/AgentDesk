@@ -311,8 +311,8 @@ async function handleDecision(decision: 'approve' | 'reject'): Promise<void> {
                 <p>
                   {{
                     approvalsStore.currentApproval.status === 'approved'
-                      ? '已通过，系统将继续处理原工单。'
-                      : '已拒绝，本次操作不会执行。'
+                      ? '已通过，Worker 将异步恢复原工单并执行绑定操作。'
+                      : '已提交拒绝决定，Worker 将异步收敛工单状态为已拒绝，本次操作不会执行。'
                   }}记录版本 v{{ approvalsStore.currentApproval.version }}。
                 </p>
               </div>
@@ -324,7 +324,7 @@ async function handleDecision(decision: 'approve' | 'reject'): Promise<void> {
               <UiIcon name="lock" :size="19" />
               <div>
                 <strong>审批已过期</strong>
-                <p>已超过审批有效期，无法再通过或拒绝，也不能恢复执行。</p>
+                <p>已超过审批有效期，关联工单将同步收敛为已过期，无法再通过或拒绝，也不能恢复执行。</p>
               </div>
             </div>
             <div

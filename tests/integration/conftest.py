@@ -140,7 +140,10 @@ INACTIVE_PASSWORD = "inactive-pass"
 
 FIXTURE_USERS: tuple[tuple[str, str, str, str, bool], ...] = (
     (REQUESTER_ID, REQUESTER_USERNAME, REQUESTER_PASSWORD, "requester", True),
+    ("user-requester-002", "requester2", "requester2-pass", "requester", True),
     (APPROVER_ID, APPROVER_USERNAME, APPROVER_PASSWORD, "approver", True),
+    ("user-handler-001", "handler", "handler-pass", "handler", True),
+    ("user-handler-002", "handler2", "handler2-pass", "handler", True),
     (INACTIVE_ID, INACTIVE_USERNAME, INACTIVE_PASSWORD, "requester", False),
 )
 

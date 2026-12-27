@@ -99,8 +99,29 @@ function gateLabel(metric: EvalMetricResponse): string {
   return '未判定'
 }
 
+function formatDelta(raw: number | null | undefined): string {
+  if (raw === null || raw === undefined || !Number.isFinite(raw)) return '—'
+  const sign = raw > 0 ? '+' : ''
+  return `${sign}${raw.toFixed(4)}`
+}
+
+const failureCategoryEntries = computed(() => {
+  const counts = observational.value?.failure_category_counts ?? {}
+  return Object.entries(counts)
+    .filter(([, count]) => typeof count === 'number' && count > 0)
+    .sort((a, b) => b[1] - a[1])
+})
+const comparisonDeltaEntries = computed(() => {
+  const deltas = evalStore.comparison?.metric_deltas ?? {}
+  return Object.entries(deltas).filter(([, value]) => value !== null && value !== undefined)
+})
+const comparisonPromptDiffs = computed(() =>
+  Object.entries(evalStore.comparison?.prompt_version_differences ?? {}),
+)
+
 const metrics = computed(() => evalStore.currentRun?.metrics || [])
 const isOfflineFake = computed(() => evalStore.currentRun?.mode === 'offline')
+const quality = computed(() => observational.value?.quality)
 const observational = computed(() => evalStore.currentRun?.observational_metrics ?? null)
 const comparableBaselineOptions = computed(() =>
   evalStore.runs.filter((r) => r.run_id !== selectedRunId.value),
@@ -359,6 +380,21 @@ function openTrace(ticketId: string | null | undefined): void {
               <span>仅观察，未进入正式门禁</span>
             </div>
             <div class="obs-grid">
+              <div v-if="quality" class="obs-card">
+                <span class="obs-label">终态匹配 / 路径完全匹配</span>
+                <strong class="obs-value">{{ formatRatioOrNa(quality.outcome_match) }} / {{ formatRatioOrNa(quality.exact_path_match) }}</strong>
+                <small>终态正确但工具不符 {{ quality.outcome_match_tool_mismatch?.length ?? 0 }} 条 · 缺策略记录 {{ quality.policy_missing?.length ?? 0 }} 条</small>
+              </div>
+              <div v-if="quality" class="obs-card">
+                <span class="obs-label">成功任务效率 / 引用召回率</span>
+                <strong class="obs-value">{{ formatRatioOrNa(quality.successful_efficiency) }} / {{ formatRatioOrNa(quality.evidence_recall) }}</strong>
+                <small>适用样本分别为 {{ quality.successful_steps_cases }} / {{ quality.evidence_cases }} 条</small>
+              </div>
+              <div v-if="quality?.judge_model" class="obs-card">
+                <span class="obs-label">LLM 裁判 · {{ quality.judge_model }} · 未校准</span>
+                <strong class="obs-value">已评 {{ quality.reviewed }} · 缺答案 {{ quality.missing }} · 异常 {{ quality.errors }}</strong>
+                <small>满分 4 · 正确性 {{ quality.correctness?.toFixed(2) ?? '—' }} · 完整性 {{ quality.completeness?.toFixed(2) ?? '—' }} · 忠实度 {{ quality.faithfulness?.toFixed(2) ?? '—' }}（{{ quality.grounded_cases }} 条）</small>
+              </div>
               <div class="obs-card">
                 <span class="obs-label">写入核验通过率</span>
                 <strong class="obs-value">{{
@@ -393,6 +429,15 @@ function openTrace(ticketId: string | null | undefined): void {
                     · 截止 {{ formatDate(observational.human_closure_cutoff_at) }}
                   </template>
                 </small>
+              </div>
+              <div v-if="failureCategoryEntries.length" class="obs-card">
+                <span class="obs-label">失败分类分布</span>
+                <strong class="obs-value">{{
+                  failureCategoryEntries
+                    .map(([cat, count]) => `${failureCategoryLabels[cat] || cat} ${count}`)
+                    .join(' · ')
+                }}</strong>
+                <small>点击下方逐例筛选定位脱敏轨迹</small>
               </div>
             </div>
           </section>
@@ -458,6 +503,26 @@ function openTrace(ticketId: string | null | undefined): void {
                   {{ warning }}
                 </li>
               </ul>
+              <div v-if="comparisonPromptDiffs.length" class="compare-submeta">
+                <strong>Prompt 变更：</strong>
+                <span
+                  v-for="[agent, diff] in comparisonPromptDiffs"
+                  :key="agent"
+                  class="mono"
+                >
+                  {{ agent }} ({{ diff }})
+                </span>
+              </div>
+              <div v-if="comparisonDeltaEntries.length" class="compare-submeta">
+                <strong>指标变化（Candidate - Baseline）：</strong>
+                <span
+                  v-for="[metricKey, delta] in comparisonDeltaEntries"
+                  :key="metricKey"
+                  class="badge"
+                >
+                  {{ metricLabels[metricKey] || metricKey }}: {{ formatDelta(delta) }}
+                </span>
+              </div>
               <div class="diff-columns">
                 <div>
                   <h4>新增回归（通过 → 失败）</h4>

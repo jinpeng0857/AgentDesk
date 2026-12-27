@@ -78,6 +78,13 @@ def build_ticket_graph(
     )
 
     workflow.add_node(
+        "expire",
+        make_dispatch_node(
+            "approval", "expire_approval", next_status=TicketStatus.EXPIRED
+        ),
+    )
+
+    workflow.add_node(
         "reject_request",
         make_dispatch_node(
             "dispatcher", "reject_request", next_status=TicketStatus.REJECTED
@@ -157,6 +164,7 @@ def build_ticket_graph(
         {
             "action_execute": "action_execute",
             "rejected": "reject",
+            "expired": "expire",
             "escalated": "escalate",
         },
     )
@@ -172,6 +180,7 @@ def build_ticket_graph(
         },
     )
     workflow.add_edge("reject", END)
+    workflow.add_edge("expire", END)
     workflow.add_edge("reject_request", END)
     workflow.add_edge("finalizer", "dispatch_finalizer")
     workflow.add_edge("dispatch_finalizer", END)

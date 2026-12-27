@@ -17,9 +17,19 @@ from agents.schemas import (
     TicketState,
 )
 
+MAX_REF_EXCERPT_CHARS = 350
+MAX_TOOL_RESULT_CHARS = 800
+MAX_RENDERED_CONTEXT_CHARS = 4500
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 3)].rstrip() + "..."
+
 
 def render_verified_context(state: TicketState) -> str:
-    """Render only executed results; never a tool catalogue or instructions."""
+    """Render only executed results within a deterministic character budget."""
 
     def safe_mapping(value: object) -> object:
         if isinstance(value, dict):
@@ -41,28 +51,30 @@ def render_verified_context(state: TicketState) -> str:
     if state["knowledge_refs"]:
         lines.append("Retrieved references:")
         lines.extend(
-            f"- {ref.document_id}#{ref.chunk_id} ({ref.title}): {ref.content_excerpt}"
+            f"- {ref.document_id}#{ref.chunk_id} ({ref.title}): "
+            f"{_truncate(ref.content_excerpt, MAX_REF_EXCERPT_CHARS)}"
             for ref in state["knowledge_refs"]
         )
     else:
         lines.append("Retrieved references: none")
     if state["tool_results"]:
         lines.append("Executed tool outcomes:")
-        lines.extend(
-            f"- {result.tool_name}: {result.outcome}"
-            + (f" ({result.error_code})" if result.error_code else "")
-            + (
-                " | verified result: "
-                + json.dumps(
+        for result in state["tool_results"]:
+            payload = ""
+            if result.data is not None:
+                serialized = json.dumps(
                     safe_mapping(result.data.model_dump(mode="json")),
                     ensure_ascii=False,
                     sort_keys=True,
                 )
-                if result.data is not None
-                else ""
+                payload = " | verified result: " + _truncate(
+                    serialized, MAX_TOOL_RESULT_CHARS
+                )
+            lines.append(
+                f"- {result.tool_name}: {result.outcome}"
+                + (f" ({result.error_code})" if result.error_code else "")
+                + payload
             )
-            for result in state["tool_results"]
-        )
     else:
         lines.append("Executed tool outcomes: none")
     risk_decision = state.get("risk_decision")
@@ -73,7 +85,15 @@ def render_verified_context(state: TicketState) -> str:
             f"require_human={risk_decision.require_human}; "
             f"reason={risk_decision.reason_code}"
         )
-    return "\n".join(lines)
+    rendered = "\n".join(lines)
+    if len(rendered) <= MAX_RENDERED_CONTEXT_CHARS:
+        return rendered
+    # Preserve the header and tail (most recent tool outcomes & policy decision)
+    # when trimming long multi-turn contexts.
+    head_budget = MAX_RENDERED_CONTEXT_CHARS // 2
+    marker = "\n...[truncated]...\n"
+    tail_budget = MAX_RENDERED_CONTEXT_CHARS - head_budget - len(marker)
+    return rendered[:head_budget].rstrip() + marker + rendered[-tail_budget:].lstrip()
 
 
 async def run_supervisor(

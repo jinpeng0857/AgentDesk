@@ -16,10 +16,11 @@ from psycopg_pool import AsyncConnectionPool
 from backend.config import AppSettings
 from backend.db.session import async_session_factory, create_async_engine_from_settings
 from backend.graph.checkpointing import create_postgres_checkpointer
+from backend.integrations.knowledge_store import ChromaKnowledgeStore
 from backend.integrations.model_client import OpenAICompatibleModelClient
 from backend.integrations.prompt_loader import load_all_prompts
 from backend.jobs.context import WorkerContext
-from backend.jobs.outbox import dispatch_outbox
+from backend.jobs.outbox import dispatch_outbox, reap_expired_approvals
 from backend.jobs.serialization import json_job_deserializer, json_job_serializer
 from backend.jobs.tickets import (
     MAX_MODEL_TRANSPORT_JOB_TRIES,
@@ -56,6 +57,7 @@ async def startup(ctx: dict[str, Any]) -> None:
 
     model_client = OpenAICompatibleModelClient.from_settings(settings)
     prompts = load_all_prompts()
+    knowledge_store = ChromaKnowledgeStore(settings.chroma_path)
 
     runner = GraphTicketRunner(
         session_factory=session_factory,
@@ -63,10 +65,13 @@ async def startup(ctx: dict[str, Any]) -> None:
         model_client=model_client,
         prompts=prompts,
         settings=settings,
+        knowledge_store=knowledge_store,
+        redis=redis,
     )
 
     ctx["engine"] = engine
     ctx["checkpointer_pool"] = checkpointer_pool
+    ctx["knowledge_store"] = knowledge_store
     ctx["worker"] = WorkerContext(
         settings=settings,
         session_factory=session_factory,
@@ -79,7 +84,12 @@ async def startup(ctx: dict[str, Any]) -> None:
 async def shutdown(ctx: dict[str, Any]) -> None:
     context = ctx.get("worker")
     if isinstance(context, WorkerContext):
+        if isinstance(context.runner, GraphTicketRunner):
+            context.runner.close()
         await context.redis.aclose()
+    knowledge_store = ctx.get("knowledge_store")
+    if isinstance(knowledge_store, ChromaKnowledgeStore):
+        knowledge_store.close()
     checkpointer_pool = ctx.get("checkpointer_pool")
     if checkpointer_pool is not None:
         await checkpointer_pool.close()
@@ -91,12 +101,18 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(AppSettings().redis_url)
     functions = [start_ticket, resume_ticket]
+    poll_delay = 0.05
     cron_jobs = [
         cron(
             dispatch_outbox,
             second=set(range(0, 60, OUTBOX_POLL_SECONDS)),
             unique=True,
-        )
+        ),
+        cron(
+            reap_expired_approvals,
+            second={0},
+            unique=True,
+        ),
     ]
     on_startup = startup
     on_shutdown = shutdown

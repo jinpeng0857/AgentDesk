@@ -14,8 +14,11 @@ what may be retried:
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
 from typing import Any, TypeVar, cast
 
 import httpx
@@ -91,6 +94,32 @@ JsonSchemaFormat = dict[str, object]
 ResponseFormat = dict[str, object]
 
 
+@dataclass(frozen=True, slots=True)
+class TokenUsage:
+    """Accumulated token usage reported by an OpenAI-compatible provider."""
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    call_count: int = 0
+    usage_reported_calls: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCallRecord:
+    """Non-sensitive per-call diagnostic record for latency/token profiling."""
+
+    output_model: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    latency_ms: float = 0.0
+    repair_attempts: int = 0
+    retry_wait_ms: float = 0.0
+    succeeded: bool = True
+
+
+@lru_cache(maxsize=64)
 def build_response_format(output_model: type[BaseModel]) -> JsonSchemaFormat:
     schema = output_model.model_json_schema()
 
@@ -217,6 +246,33 @@ class OpenAICompatibleModelClient:
             max_retries=0,
             http_client=http_client,
         )
+        self._prompt_tokens = 0
+        self._completion_tokens = 0
+        self._total_tokens = 0
+        self._call_count = 0
+        self._usage_reported_calls = 0
+        self._json_object_only_keys: set[tuple[str, str]] = set()
+        self._call_records: list[ModelCallRecord] = []
+
+    def usage_snapshot(self) -> TokenUsage:
+        return TokenUsage(
+            prompt_tokens=self._prompt_tokens,
+            completion_tokens=self._completion_tokens,
+            total_tokens=self._total_tokens,
+            call_count=self._call_count,
+            usage_reported_calls=self._usage_reported_calls,
+        )
+
+    def call_records_snapshot(self) -> list[ModelCallRecord]:
+        return list(self._call_records)
+
+    def reset_usage(self) -> None:
+        self._prompt_tokens = 0
+        self._completion_tokens = 0
+        self._total_tokens = 0
+        self._call_count = 0
+        self._usage_reported_calls = 0
+        self._call_records.clear()
 
     @classmethod
     def from_settings(
@@ -238,23 +294,51 @@ class OpenAICompatibleModelClient:
         output_model: type[ModelT],
         config: ModelCallConfig,
     ) -> ModelT:
+        started = time.perf_counter()
+        prompt_before = self._prompt_tokens
+        completion_before = self._completion_tokens
+        total_before = self._total_tokens
+        repairs_used = 0
+        succeeded = False
         response_format = build_response_format(output_model)
         # The provider already receives the schema in response_format. Repeating
         # the full JSON schema in the prompt wastes context and can push Action's
         # tool catalogue beyond the model's context window. The fallback path
         # adds the schema to the prompt only when JSON mode requires it.
         request_messages = list(messages)
-        content = await self._request(request_messages, config, response_format)
         try:
-            return output_model.model_validate_json(content)
-        except ValidationError as first_error:
-            return await self._repair(
-                request_messages,
-                output_model,
-                config,
-                response_format,
-                content,
-                summarize_validation_error(first_error),
+            content = await self._request(request_messages, config, response_format)
+            try:
+                parsed = output_model.model_validate_json(content)
+                succeeded = True
+                return parsed
+            except ValidationError as first_error:
+                parsed, repairs_used = await self._repair(
+                    request_messages,
+                    output_model,
+                    config,
+                    response_format,
+                    content,
+                    summarize_validation_error(first_error),
+                )
+                succeeded = True
+                return parsed
+        except ModelOutputInvalid as exc:
+            repairs_used = exc.repair_attempts
+            raise
+        finally:
+            elapsed_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
+            self._call_records.append(
+                ModelCallRecord(
+                    output_model=output_model.__name__,
+                    prompt_tokens=max(0, self._prompt_tokens - prompt_before),
+                    completion_tokens=max(0, self._completion_tokens - completion_before),
+                    total_tokens=max(0, self._total_tokens - total_before),
+                    latency_ms=round(elapsed_ms, 3),
+                    repair_attempts=repairs_used,
+                    retry_wait_ms=0.0,
+                    succeeded=succeeded,
+                )
             )
 
     async def _repair(
@@ -265,8 +349,8 @@ class OpenAICompatibleModelClient:
         response_format: ResponseFormat,
         content: str,
         errors: str,
-    ) -> ModelT:
-        for _attempt in range(config.max_retries):
+    ) -> tuple[ModelT, int]:
+        for attempt in range(1, config.max_retries + 1):
             repair_messages = [
                 *messages,
                 ModelMessage(
@@ -283,7 +367,7 @@ class OpenAICompatibleModelClient:
             ]
             content = await self._request(repair_messages, config, response_format)
             try:
-                return output_model.model_validate_json(content)
+                return output_model.model_validate_json(content), attempt
             except ValidationError as error:
                 errors = summarize_validation_error(error)
 
@@ -301,6 +385,18 @@ class OpenAICompatibleModelClient:
         config: ModelCallConfig,
         response_format: ResponseFormat,
     ) -> str:
+        schema_cache_key: tuple[str, str] | None = None
+        if response_format.get("type") == "json_schema":
+            schema_info = response_format.get("json_schema")
+            schema_name = (
+                str(schema_info.get("name", "")) if isinstance(schema_info, dict) else ""
+            )
+            schema_cache_key = (config.model, schema_name)
+            if schema_cache_key in self._json_object_only_keys:
+                messages = include_json_schema_instruction(messages, response_format)
+                response_format = {"type": "json_object"}
+                schema_cache_key = None
+
         payload = [{"role": message.role, "content": message.content} for message in messages]
         try:
             request_options: dict[str, Any] = {
@@ -312,14 +408,15 @@ class OpenAICompatibleModelClient:
                 "timeout": config.timeout_s,
             }
             if config.think is not None:
-                # Ollama exposes this OpenAI-compatible extension to disable
-                # hidden Qwen reasoning for classification/evaluation calls.
+                # Optional provider extension to control reasoning mode when explicitly configured.
                 request_options["extra_body"] = {"think": config.think}
             completion = await self._client.chat.completions.create(**request_options)
         except openai.BadRequestError as exc:
             if response_format.get("type") == "json_schema" and (
                 mentions_unsupported_response_format(exc)
             ):
+                if schema_cache_key is not None:
+                    self._json_object_only_keys.add(schema_cache_key)
                 fallback_messages = include_json_schema_instruction(messages, response_format)
                 return await self._request(fallback_messages, config, {"type": "json_object"})
             raise ModelConfigurationError(
@@ -370,6 +467,17 @@ class OpenAICompatibleModelClient:
                 "model provider connection failed",
                 kind=ModelTransportFailureKind.CONNECTION,
             ) from exc
+
+        self._call_count += 1
+        usage = completion.usage
+        if usage is not None:
+            self._usage_reported_calls += 1
+            prompt_tokens = int(usage.prompt_tokens or 0)
+            completion_tokens = int(usage.completion_tokens or 0)
+            total_tokens = int(usage.total_tokens or (prompt_tokens + completion_tokens))
+            self._prompt_tokens += prompt_tokens
+            self._completion_tokens += completion_tokens
+            self._total_tokens += total_tokens
 
         if not completion.choices:
             raise ModelOutputInvalid("model returned no choices")

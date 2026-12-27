@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import NoReturn
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -17,6 +18,14 @@ class ApiError(Exception):
         self.status_code = status_code
         self.code = code
         self.message = message
+
+
+def raise_not_ready(message: str | None = None) -> NoReturn:
+    raise ApiError(
+        status_code=503,
+        code="NOT_READY",
+        message=message or "Runtime dependencies are not ready for this endpoint.",
+    )
 
 
 def request_id_for(request: Request) -> str:

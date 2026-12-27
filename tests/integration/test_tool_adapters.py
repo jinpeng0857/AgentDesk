@@ -63,7 +63,7 @@ async def test_query_order_returns_a_decimal_refundable_amount(
         )
 
     assert result.requester_id == "user-requester-001"
-    assert result.refundable_amount == Decimal("50.00")
+    assert result.refundable_amount == Decimal("1000.00")
     assert isinstance(result.refundable_amount, Decimal)
     assert result.currency == "USD"
     assert result.found is True

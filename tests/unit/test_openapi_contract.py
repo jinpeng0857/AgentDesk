@@ -66,7 +66,7 @@ def test_error_envelope_and_contract_status_are_published() -> None:
     assert "501" not in schema["paths"]["/api/eval/runs"]["get"]["responses"]
     assert "501" not in schema["paths"]["/api/tickets"]["post"]["responses"]
     assert "202" in schema["paths"]["/api/tickets"]["post"]["responses"]
-    assert schema["x-agentdesk-status"] == "phase-1-partial"
+    assert schema["x-agentdesk-status"] == "full-workflow"
 
 
 def test_auth_approvals_and_eval_are_real() -> None:
@@ -97,10 +97,11 @@ def test_approval_decision_requires_version_and_cannot_edit_arguments() -> None:
     assert set(schema["properties"]) == {"decision", "version", "reason"}
 
 
-async def test_health_is_live_and_unimplemented_routes_are_explicit_stubs() -> None:
+async def test_health_is_live_and_uninitialized_routes_return_not_ready() -> None:
     transport = ASGITransport(app=_app())
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         health = await client.get("/health")
+        ready = await client.get("/ready")
         eval_run = await client.get("/api/eval/runs")
         approval = await client.get("/api/approvals")
         ticket = await client.post(
@@ -110,9 +111,10 @@ async def test_health_is_live_and_unimplemented_routes_are_explicit_stubs() -> N
 
     assert health.status_code == 200
     assert health.json() == {"status": "ok"}
-    # Eval, approval and ticket routes are real now. This app instance has no lifespan, so the
-    # session factory is absent and requests fail as not-ready rather than
-    # reaching the database check.
+    # This app instance has no lifespan, so runtime dependencies are not initialized
+    # and routes must fail with 503 NOT_READY rather than crashing.
+    assert ready.status_code == 503
+    assert ready.json()["error"]["code"] == "NOT_READY"
     assert eval_run.status_code == 503
     assert eval_run.json()["error"]["code"] == "NOT_READY"
     assert approval.status_code == 503

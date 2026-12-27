@@ -524,6 +524,7 @@ export interface components {
              * @default 0
              */
             policy_decisions_evaluated: number;
+            quality?: components["schemas"]["QualitySummary"] | null;
             /** Unexpected Write Cases */
             unexpected_write_cases?: string[];
             /**
@@ -847,6 +848,68 @@ export interface components {
             password: string;
             /** Username */
             username: string;
+        };
+        /** QualitySummary */
+        QualitySummary: {
+            /** Completeness */
+            completeness?: number | null;
+            /** Correctness */
+            correctness?: number | null;
+            /**
+             * Errors
+             * @default 0
+             */
+            errors: number;
+            /**
+             * Evidence Cases
+             * @default 0
+             */
+            evidence_cases: number;
+            /** Evidence Recall */
+            evidence_recall?: number | null;
+            /** Exact Path Match */
+            exact_path_match?: number | null;
+            /** Faithfulness */
+            faithfulness?: number | null;
+            /**
+             * Grounded Cases
+             * @default 0
+             */
+            grounded_cases: number;
+            /**
+             * Judge Calls
+             * @default 0
+             */
+            judge_calls: number;
+            /** Judge Model */
+            judge_model?: string | null;
+            /** Judge Tokens */
+            judge_tokens?: number | null;
+            /** Judge Version */
+            judge_version?: string | null;
+            /**
+             * Missing
+             * @default 0
+             */
+            missing: number;
+            /** Outcome Match */
+            outcome_match?: number | null;
+            /** Outcome Match Tool Mismatch */
+            outcome_match_tool_mismatch?: string[];
+            /** Policy Missing */
+            policy_missing?: string[];
+            /**
+             * Reviewed
+             * @default 0
+             */
+            reviewed: number;
+            /** Successful Efficiency */
+            successful_efficiency?: number | null;
+            /**
+             * Successful Steps Cases
+             * @default 0
+             */
+            successful_steps_cases: number;
         };
         /** RedactedArgument */
         RedactedArgument: {

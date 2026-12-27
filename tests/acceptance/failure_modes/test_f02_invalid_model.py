@@ -57,17 +57,11 @@ from tools.schemas import RequestAccessArgs
 
 
 async def test_f02_invalid_model_structure_escalates_after_failed_repairs(
-
     session_factory: async_sessionmaker[AsyncSession],
-
     checkpointer: AsyncPostgresSaver,
-
     migrated_database: str,
-
     seeded_users: None,
-
 ) -> None:
-
     """F-02: Model returns invalid structure twice in sequence.
 
 
@@ -81,191 +75,93 @@ async def test_f02_invalid_model_structure_escalates_after_failed_repairs(
     Write side effects: 0.
 
     """
-
     ticket_id = uuid.uuid4()
-
     trace_id = uuid.uuid4()
-
-
-
     async with session_factory() as session:
-
         session.add(
-
             TicketRecord(
-
                 id=ticket_id,
-
                 thread_id=str(ticket_id),
-
                 requester_id=REQUESTER_ID,
-
                 user_query="My password is SuperSecretPass123! Please help.",
-
                 trace_id=trace_id,
-
                 status="queued",
-
                 step_count=0,
-
             )
-
         )
-
         await session.commit()
 
-
-
     # Two invalid structures queued (1 initial + 1 repair attempt)
-
     sensitive_token = "SuperSecretPass123!"
-
     fake_model = FakeModelClient(
-
         [
-
             {"invalid_field": sensitive_token, "intent": "non_existent_intent"},
-
             {"corrupted_data": sensitive_token},
-
         ]
-
     )
-
-
-
     adapters = ToolAdapters(
-
         knowledge=RecordingKnowledgeStore(result=knowledge_result()),
-
         user=RecordingUserRepository(result=user_result()),
-
         order=RecordingOrderRepository(result=order_result()),
-
         service=RecordingServiceRepository(result=service_result()),
-
         credential=DisabledCredentialService(),
-
         refund=DisabledRefundService(),
-
         ticket=DisabledTicketService(),
-
         access_request=DisabledAccessRequestService(),
-
     )
-
-
-
     tool_executor = ReadToolExecutor(
-
         adapters=adapters,
-
         audit=InMemoryAuditSink(),
-
         ticket_id=ticket_id,
-
         trace_id=trace_id,
-
     )
-
-
-
     prompts = load_all_prompts()
-
     settings = AppSettings(
-
         database_url=migrated_database,
-
         jwt_secret="test-secret-at-least-32-bytes-long-for-testing",
-
         openai_model="test-model",
-
     )
-
     ctx = GraphContext(
-
         model_client=fake_model,
-
         prompts=prompts,
-
         settings=settings,
-
         tool_executor=tool_executor,
-
         session_factory=session_factory,
-
     )
-
     graph = build_ticket_graph(ctx, checkpointer=checkpointer)
-
     runner = GraphTicketRunner(
-
         session_factory=session_factory,
-
         checkpointer=checkpointer,
-
         graph=graph,
-
     )
-
-
-
     final_status = await runner.run(str(ticket_id))
 
-
-
     # Assert final status is escalated
-
     assert final_status == TicketStatus.ESCALATED
 
-
-
     # Assert exactly 2 model calls made (1 initial + 1 repair)
-
     assert len(fake_model.calls) == 2
 
-
-
     # Verify ticket projection in database
-
     async with session_factory() as session:
-
         ticket = await TicketRepository(session).get(ticket_id)
-
         assert ticket is not None
-
         assert ticket.status == "escalated"
 
-
-
         # Assert 0 tool calls in DB
-
         tool_audits = (
-
             await session.scalars(
-
                 select(ToolCallRecord).where(ToolCallRecord.ticket_id == ticket_id)
-
             )
-
         ).all()
-
         assert len(tool_audits) == 0
 
-
-
         # Assert 0 refund / write side-effects
-
         refund_count = await session.scalar(
-
             select(func.count())
-
             .select_from(RefundRecord)
-
             .where(RefundRecord.ticket_id == ticket_id)
-
         )
-
         assert refund_count == 0
 
 
@@ -301,7 +197,6 @@ async def test_f02_agent_output_exhaustion_escalates_and_persists_dispatch_trace
             )
         )
         await session.commit()
-
     routed_agent = "action" if failed_agent == "action_identity" else failed_agent
     model_responses: list[Any] = [
         RoutingDecision(
@@ -364,19 +259,31 @@ async def test_f02_agent_output_exhaustion_escalates_and_persists_dispatch_trace
         checkpointer=checkpointer,
         graph=graph,
     )
-
     status = await runner.run(str(ticket_id))
-
-    assert status is TicketStatus.ESCALATED
-    async with session_factory() as session:
-        ticket = await TicketRepository(session).get(ticket_id)
-        assert ticket is not None
-        assert ticket.status == TicketStatus.ESCALATED.value
-        assert ticket.step_count == 2
-        events = await TicketRepository(session).list_trace_events(ticket_id)
-        assert events[-1].actor == "dispatcher"
-        assert events[-1].summary == "worker_failure:model_output_invalid"
-
+    if failed_agent == "action_identity":
+        assert status is TicketStatus.REJECTED
+        async with session_factory() as session:
+            ticket = await TicketRepository(session).get(ticket_id)
+            assert ticket is not None
+            assert ticket.status == TicketStatus.REJECTED.value
+            events = await TicketRepository(session).list_trace_events(ticket_id)
+            assert events[-1].actor == "dispatcher"
+            assert events[-1].summary == "reject_request"
+    else:
+        assert status is TicketStatus.ESCALATED
+        async with session_factory() as session:
+            ticket = await TicketRepository(session).get(ticket_id)
+            assert ticket is not None
+            assert ticket.status == TicketStatus.ESCALATED.value
+            assert ticket.step_count == 2
+            events = await TicketRepository(session).list_trace_events(ticket_id)
+            assert events[-1].actor == "dispatcher"
+            assert events[-1].summary == "worker_failure:model_output_invalid"
     snapshot = await checkpointer.aget({"configurable": {"thread_id": str(ticket_id)}})
     assert snapshot is not None
-    assert snapshot["channel_values"]["status"] == TicketStatus.ESCALATED.value
+    expected_checkpoint_status = (
+        TicketStatus.REJECTED.value
+        if failed_agent == "action_identity"
+        else TicketStatus.ESCALATED.value
+    )
+    assert snapshot["channel_values"]["status"] == expected_checkpoint_status

@@ -7,9 +7,10 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.db.models import ApprovalRecord
+from backend.db.models import ApprovalRecord, TicketRecord, TraceEventRecord
 
 
 class ApprovalConflictError(RuntimeError):
@@ -155,3 +156,39 @@ class ApprovalRepository:
         records = list(result.scalars().all())
         await self._session.flush()
         return records
+
+    async def expire_pending_and_sync_tickets(
+        self, cutoff: datetime | None = None
+    ) -> list[ApprovalRecord]:
+        """Expire overdue pending approvals and converge waiting tickets to ``expired``."""
+        now = cutoff or datetime.now(UTC)
+        expired = await self.expire_pending(cutoff=now)
+        for rec in expired:
+            ticket = await self._session.get(TicketRecord, rec.ticket_id, with_for_update=True)
+            if ticket is not None and ticket.status == "waiting_approval":
+                ticket.status = "expired"
+                event = (
+                    pg_insert(TraceEventRecord)
+                    .values(
+                        request_id=f"approval-expired-{rec.id}",
+                        ticket_id=ticket.id,
+                        trace_id=ticket.trace_id,
+                        actor="approval",
+                        event_type="approval_expired",
+                        summary=(
+                            f"approval {rec.id} expired for {rec.tool_name} "
+                            f"(operation_id={rec.operation_id})"
+                        ),
+                        timestamp=now,
+                    )
+                    .on_conflict_do_nothing(
+                        index_elements=[
+                            TraceEventRecord.ticket_id,
+                            TraceEventRecord.request_id,
+                        ]
+                    )
+                )
+                await self._session.execute(event)
+        if expired:
+            await self._session.flush()
+        return expired

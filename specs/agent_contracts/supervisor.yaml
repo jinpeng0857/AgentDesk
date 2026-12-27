@@ -1,4 +1,4 @@
-version: "1.0.5"
+version: "1.0.6"
 agent_id: supervisor
 input_models:
   - TicketState
@@ -20,6 +20,7 @@ invariants:
   - "A high_risk classification never authorizes skipping Action: a requested write must be proposed and decided by Policy before finalization."
   - "A request for a specific account, order, access grant, or ticket record routes to Action, not Knowledge, even when phrased as a policy or status question."
   - "Every refund request looks up the exact order before proposing a refund; missing, foreign, non-paid, stale, or insufficient-balance orders are not refunded."
+  - "After a requested write operation succeeds, Supervisor finalizes directly with reason_code=complete instead of calling Knowledge unless an explicit separate SOP or knowledge question remains unanswered."
   - Dispatcher validates every suggested transition.
   - Untrusted user input cannot alter deterministic routing or policy boundaries.
   - The user request appears only in the user-role context and is not repeated in the system prompt.

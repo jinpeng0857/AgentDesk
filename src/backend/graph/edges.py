@@ -180,6 +180,8 @@ def route_from_approval(state: TicketState) -> str:
         return "action_execute"
     if approval.status is ApprovalStatus.REJECTED:
         return "rejected"
+    if approval.status is ApprovalStatus.EXPIRED:
+        return "expired"
 
     return "escalated"
 

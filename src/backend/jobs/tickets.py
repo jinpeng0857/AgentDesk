@@ -25,7 +25,7 @@ from backend.governance.audit import ToolAttempt
 from backend.governance.executor import ReadToolExecutor, ToolAdapters
 from backend.graph.builder import build_ticket_graph
 from backend.graph.context import GraphContext
-from backend.graph.edges import advance_dispatch
+from backend.graph.edges import TERMINAL_STATUSES, advance_dispatch
 from backend.graph.state import initial_ticket_state
 from backend.integrations.knowledge_store import ChromaKnowledgeStore
 from backend.integrations.model_client import (
@@ -40,6 +40,7 @@ from backend.integrations.tool_adapters import (
     DisabledTicketService,
 )
 from backend.jobs.context import WorkerContext
+from tools.context import KnowledgeStore
 
 START_TICKET_JOB = "start_ticket"
 RESUME_TICKET_JOB = "resume_ticket"
@@ -91,9 +92,11 @@ class WorkerAuditSink:
 
 def create_default_adapters(
     settings: AppSettings,
+    *,
+    knowledge_store: KnowledgeStore | None = None,
 ) -> ToolAdapters:
     return ToolAdapters(
-        knowledge=ChromaKnowledgeStore(settings.chroma_path),
+        knowledge=knowledge_store or ChromaKnowledgeStore(settings.chroma_path),
         user=cast(Any, None),
         order=cast(Any, None),
         service=cast(Any, None),
@@ -101,6 +104,20 @@ def create_default_adapters(
         refund=DisabledRefundService(),
         ticket=DisabledTicketService(),
         access_request=DisabledAccessRequestService(),
+    )
+
+
+def _projection_fingerprint(state: TicketState) -> tuple[object, ...]:
+    risk = state.get("risk_decision")
+    return (
+        str(state["status"]),
+        state["step_count"],
+        str(state["intent"]) if state.get("intent") is not None else None,
+        str(state["resolution_mode"]) if state.get("resolution_mode") is not None else None,
+        state.get("final_response"),
+        str(risk.risk_level) if risk is not None else None,
+        len(state.get("knowledge_refs", ())),
+        len(state.get("agent_history", ())),
     )
 
 
@@ -121,6 +138,8 @@ class GraphTicketRunner:
         prompts: dict[str, LoadedPrompt] | None = None,
         settings: AppSettings | None = None,
         adapters_factory: Callable[[AppSettings], ToolAdapters] | None = None,
+        knowledge_store: KnowledgeStore | None = None,
+        redis: Any | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._checkpointer = checkpointer
@@ -130,77 +149,88 @@ class GraphTicketRunner:
         self._prompts = prompts
         self._settings = settings
         self._adapters_factory = adapters_factory
+        self._knowledge_store = knowledge_store
+        self._owned_knowledge_store: ChromaKnowledgeStore | None = None
+        self._default_graph: CompiledStateGraph | None = None
+        self._redis = redis
+
+    def close(self) -> None:
+        if self._owned_knowledge_store is not None:
+            self._owned_knowledge_store.close()
+            self._owned_knowledge_store = None
+
+    def _resolve_graph(self, record: TicketRecord) -> CompiledStateGraph:
+        if self._graph is not None:
+            return self._graph
+        if self._graph_factory is not None:
+            return self._graph_factory(record)
+        return self._build_default_graph(record)
+
+    async def _stream_and_sync(
+        self,
+        graph: CompiledStateGraph,
+        stream_input: Any,
+        config: dict[str, Any],
+        initial_status: TicketStatus,
+    ) -> TicketStatus:
+        final_status = initial_status
+        last_fingerprint: tuple[object, ...] | None = None
+        synced_refs = 0
+        synced_steps = 0
+        async for state in graph.astream(stream_input, config=config, stream_mode="values"):
+            fingerprint = _projection_fingerprint(state)
+            if fingerprint == last_fingerprint:
+                continue
+            async with self._session_factory() as session:
+                repo = TicketRepository(session)
+                await repo.sync_projection(
+                    state,
+                    synced_ref_count=synced_refs,
+                    synced_step_count=synced_steps,
+                )
+                await session.commit()
+            last_fingerprint = fingerprint
+            synced_refs = len(state.get("knowledge_refs", ()))
+            synced_steps = len(state.get("agent_history", ()))
+            final_status = TicketStatus(state["status"])
+        return final_status
 
     async def run(self, ticket_id: str | uuid.UUID) -> TicketStatus:
         ticket_uuid = uuid.UUID(str(ticket_id))
         thread_id = str(ticket_uuid)
 
         async with self._session_factory() as session:
-            repo = TicketRepository(session)
-            record = await repo.get(ticket_uuid)
+            record = await TicketRepository(session).get(ticket_uuid)
             if record is None:
                 raise LookupError(f"Ticket {ticket_id} does not exist")
-
             current_status = TicketStatus(record.status)
-            if current_status in (
-                TicketStatus.RESOLVED,
-                TicketStatus.ESCALATED,
-                TicketStatus.REJECTED,
-                TicketStatus.FAILED,
-                TicketStatus.EXPIRED,
-            ):
+            if current_status in TERMINAL_STATUSES:
                 return current_status
 
         config = {"configurable": {"thread_id": thread_id}}
         checkpoint = await self._checkpointer.aget(config)
-
         input_state = None if checkpoint is not None else initial_ticket_state(record)
+        graph = self._resolve_graph(record)
 
-        if self._graph is not None:
-            graph = self._graph
-        elif self._graph_factory is not None:
-            graph = self._graph_factory(record)
-        else:
-            graph = self._build_default_graph(record)
-
-        final_status = current_status
         try:
-            async for state in graph.astream(input_state, config=config, stream_mode="values"):
-                async with self._session_factory() as session:
-                    repo = TicketRepository(session)
-                    await repo.sync_projection(state)
-                    await session.commit()
-                final_status = TicketStatus(state["status"])
+            return await self._stream_and_sync(graph, input_state, config, current_status)
         except ModelOutputInvalid:
             return await self.fail(str(ticket_uuid), "model_output_invalid")
-
-        return final_status
 
     async def fail(self, ticket_id: str | uuid.UUID, failure_code: str) -> TicketStatus:
         """Use the graph's Dispatcher-owned escalation node to close failed runs."""
         ticket_uuid = uuid.UUID(str(ticket_id))
         thread_id = str(ticket_uuid)
         async with self._session_factory() as session:
-            repo = TicketRepository(session)
-            record = await repo.get(ticket_uuid)
+            record = await TicketRepository(session).get(ticket_uuid)
             if record is None:
                 raise LookupError(f"Ticket {ticket_id} does not exist")
-            if TicketStatus(record.status) in {
-                TicketStatus.RESOLVED,
-                TicketStatus.ESCALATED,
-                TicketStatus.REJECTED,
-                TicketStatus.FAILED,
-                TicketStatus.EXPIRED,
-            }:
-                return TicketStatus(record.status)
+            current_status = TicketStatus(record.status)
+            if current_status in TERMINAL_STATUSES:
+                return current_status
 
         config = {"configurable": {"thread_id": thread_id}}
-        if self._graph is not None:
-            graph = self._graph
-        elif self._graph_factory is not None:
-            graph = self._graph_factory(record)
-        else:
-            graph = self._build_default_graph(record)
+        graph = self._resolve_graph(record)
 
         snapshot = await graph.aget_state(config)
         state = dict(snapshot.values) if snapshot.values else initial_ticket_state(record)
@@ -220,8 +250,7 @@ class GraphTicketRunner:
         await graph.aupdate_state(config, updates, as_node="escalate")
 
         async with self._session_factory() as session:
-            repo = TicketRepository(session)
-            await repo.sync_projection(advanced)
+            await TicketRepository(session).sync_projection(advanced)
             await session.commit()
         return TicketStatus(advanced["status"])
 
@@ -232,27 +261,18 @@ class GraphTicketRunner:
         thread_id = str(ticket_uuid)
 
         async with self._session_factory() as session:
-            repo = TicketRepository(session)
-            record = await repo.get(ticket_uuid)
+            record = await TicketRepository(session).get(ticket_uuid)
             if record is None:
                 raise LookupError(f"Ticket {ticket_id} does not exist")
 
             current_status = TicketStatus(record.status)
-            if current_status in (
-                TicketStatus.RESOLVED,
-                TicketStatus.ESCALATED,
-                TicketStatus.REJECTED,
-                TicketStatus.FAILED,
-                TicketStatus.EXPIRED,
-            ):
+            if current_status in TERMINAL_STATUSES:
                 return current_status
 
-            appr_repo = ApprovalRepository(session)
-            approval_rec = await appr_repo.get_by_id(approval_id)
+            approval_rec = await ApprovalRepository(session).get_by_id(approval_id)
             if approval_rec is None:
                 raise LookupError(f"Approval {approval_id} does not exist")
-            now = datetime.now(UTC)
-            if approval_rec.expires_at <= now or approval_rec.status == "expired":
+            if approval_rec.expires_at <= datetime.now(UTC) or approval_rec.status == "expired":
                 raise ApprovalConflictError(f"Approval {approval_id} has expired")
             if approval_rec.status not in ("approved", "rejected"):
                 raise ApprovalConflictError(
@@ -260,24 +280,9 @@ class GraphTicketRunner:
                 )
 
         config = {"configurable": {"thread_id": thread_id}}
-
-        if self._graph is not None:
-            graph = self._graph
-        elif self._graph_factory is not None:
-            graph = self._graph_factory(record)
-        else:
-            graph = self._build_default_graph(record)
-
+        graph = self._resolve_graph(record)
         resume_command = Command(resume={"approval_id": str(approval_id)})
-        final_status = current_status
-        async for state in graph.astream(resume_command, config=config, stream_mode="values"):
-            async with self._session_factory() as session:
-                repo = TicketRepository(session)
-                await repo.sync_projection(state)
-                await session.commit()
-            final_status = TicketStatus(state["status"])
-
-        return final_status
+        return await self._stream_and_sync(graph, resume_command, config, current_status)
 
     def _build_default_graph(self, record: TicketRecord) -> CompiledStateGraph:
         if self._model_client is None or self._prompts is None or self._settings is None:
@@ -285,10 +290,18 @@ class GraphTicketRunner:
                 "Cannot build default graph: model_client, prompts, or settings not configured"
             )
 
+        if self._adapters_factory is None and self._default_graph is not None:
+            return self._default_graph
+
         if self._adapters_factory is not None:
             adapters = self._adapters_factory(self._settings)
         else:
-            adapters = create_default_adapters(self._settings)
+            knowledge_store = self._knowledge_store
+            if knowledge_store is None:
+                if self._owned_knowledge_store is None:
+                    self._owned_knowledge_store = ChromaKnowledgeStore(self._settings.chroma_path)
+                knowledge_store = self._owned_knowledge_store
+            adapters = create_default_adapters(self._settings, knowledge_store=knowledge_store)
 
         audit_sink = WorkerAuditSink(self._session_factory)
         tool_executor = ReadToolExecutor(
@@ -303,8 +316,12 @@ class GraphTicketRunner:
             settings=self._settings,
             tool_executor=tool_executor,
             session_factory=self._session_factory,
+            redis=self._redis,
         )
-        return build_ticket_graph(context, checkpointer=self._checkpointer)
+        compiled = build_ticket_graph(context, checkpointer=self._checkpointer)
+        if self._adapters_factory is None:
+            self._default_graph = compiled
+        return compiled
 
 
 async def _run_ticket_job(

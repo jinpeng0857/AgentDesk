@@ -80,6 +80,7 @@ async def seed_users(session: AsyncSession) -> int:
                 active=active,
                 masked_email=f"{username[0]}***@example.com",
                 version=1,
+                last_reset_operation_id=None,
             )
         )
     await session.flush()

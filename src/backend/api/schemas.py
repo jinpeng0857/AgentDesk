@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 from agents.schemas import ApprovalStatus, Intent, RiskLevel, TicketStatus
+from eval.schemas import QualitySummary
 
 
 class ApiModel(BaseModel):
@@ -235,6 +236,7 @@ class EvalMetricResponse(ApiModel):
 
 
 class EvalObservationalMetricsResponse(ApiModel):
+    quality: QualitySummary | None = None
     version: Annotated[str, Field(min_length=1, max_length=32)] = "1.0.0"
     write_verification_pass_rate: Decimal | None = None
     write_verification_passed_cases: int = Field(default=0, ge=0)

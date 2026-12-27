@@ -10,8 +10,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.api.dependencies import SessionDep, get_settings
+from backend.api.errors import raise_not_ready
 from backend.api.schemas import ErrorEnvelope, HealthResponse
-from backend.api.stubs import raise_not_ready
 from backend.config import ConfigurationError
 
 router = APIRouter(tags=["health"])

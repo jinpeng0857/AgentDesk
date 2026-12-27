@@ -198,6 +198,17 @@ describe('EvalDashboardView', () => {
       policy_decision_coverage: '0.7500',
       relative_metrics_verified: false,
       observational_metrics: {
+        quality: {
+          judge_model: 'judge-test',
+          reviewed: 3,
+          errors: 1,
+          missing: 2,
+          correctness: 3.5,
+          grounded_cases: 0,
+          evidence_cases: 0,
+          successful_steps_cases: 0,
+          judge_calls: 4,
+        },
         version: '1.0.0',
         write_verification_pass_rate: '0.8000',
         write_verification_passed_cases: 4,
@@ -273,9 +284,14 @@ describe('EvalDashboardView', () => {
     expect(wrapper.text()).toContain('决策数 12')
     expect(wrapper.text()).toContain('75.0%')
     expect(wrapper.text()).toContain('80.0%')
+    expect(wrapper.text()).toContain('judge-test')
+    expect(wrapper.text()).toContain('正确性 3.50')
+    expect(wrapper.text()).toContain('忠实度 —')
     expect(wrapper.text()).toContain('RFD-001')
     expect(wrapper.text()).toContain('PWD-002')
     expect(wrapper.text()).toContain('不适用')
+    expect(wrapper.text()).toContain('失败分类分布')
+    expect(wrapper.text()).toContain('路由 1')
 
     // Compare two runs
     const baselineSelect = wrapper.find('select[aria-label="选择基线运行"]')
@@ -293,6 +309,7 @@ describe('EvalDashboardView', () => {
     )
     expect(wrapper.text()).toContain('可完整比较')
     expect(wrapper.text()).toContain('新增回归 1')
+    expect(wrapper.text()).toContain('任务成功率: -0.1000')
 
     // Filter by failure category and jump to trace
     const filterSelect = wrapper.find('select[aria-label="按失败类型筛选"]')

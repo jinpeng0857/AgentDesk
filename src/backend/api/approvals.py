@@ -54,7 +54,9 @@ async def list_approvals(
 ) -> list[ApprovalSummaryResponse]:
     del actor
     repo = ApprovalRepository(session)
-    await repo.expire_pending()
+    expired = await repo.expire_pending_and_sync_tickets()
+    if expired:
+        await session.commit()
     records = await repo.list_all(status=str(status) if status else None)
     return [
         ApprovalSummaryResponse(
@@ -93,7 +95,9 @@ async def get_approval(
         ) from None
 
     repo = ApprovalRepository(session)
-    await repo.expire_pending()
+    expired = await repo.expire_pending_and_sync_tickets()
+    if expired:
+        await session.commit()
     record = await repo.get_by_id(approval_uuid)
     if record is None:
         raise ApiError(
@@ -165,7 +169,7 @@ async def decide_approval(
     if existing.status == "expired" or (
         existing.status == "pending" and existing.expires_at <= now
     ):
-        await repo.expire_pending()
+        await repo.expire_pending_and_sync_tickets()
         await session.commit()
         raise ApiError(
             status_code=409,
@@ -209,7 +213,7 @@ async def decide_approval(
             raise ApiError(status_code=409, code="APPROVAL_EXPIRED", message=str(exc)) from exc
         raise ApiError(status_code=409, code="APPROVAL_CONFLICT", message=str(exc)) from exc
 
-    if decided.status == "approved":
+    if decided.status in ("approved", "rejected"):
         outbox = OutboxRepository(session)
         dedupe = resume_job_id(str(decided.id), decided.version)
         await outbox.enqueue_resume_ticket(

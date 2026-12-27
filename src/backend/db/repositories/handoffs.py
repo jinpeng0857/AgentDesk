@@ -184,6 +184,73 @@ class HandoffRepository:
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
 
+    async def _replay_idempotent(
+        self,
+        ticket_id: uuid.UUID,
+        *,
+        idempotency_key: str,
+        actor_id: str,
+        allowed_event_types: tuple[str, ...] | None = None,
+        conflict_message: str = "Idempotency key was already used by another handoff action",
+    ) -> TicketHandoffRecord | None:
+        existing_event = await self.get_event_by_idempotency_key(ticket_id, idempotency_key)
+        if existing_event is None:
+            return None
+        if existing_event.actor_id != actor_id or (
+            allowed_event_types is not None and existing_event.event_type not in allowed_event_types
+        ):
+            raise HandoffConflictError("HANDOFF_CONFLICT", conflict_message)
+        record = await self.get_by_ticket_id(ticket_id)
+        if record is None:
+            raise LookupError(f"handoff for ticket {ticket_id} not found")
+        return record
+
+    async def _lock_handoff(self, ticket_id: uuid.UUID) -> TicketHandoffRecord:
+        result = await self._session.execute(
+            select(TicketHandoffRecord)
+            .where(TicketHandoffRecord.ticket_id == ticket_id)
+            .with_for_update()
+        )
+        record = result.scalar_one_or_none()
+        if record is None:
+            raise LookupError(f"handoff for ticket {ticket_id} not found")
+        return record
+
+    @staticmethod
+    def _assert_version(record: TicketHandoffRecord, expected_version: int) -> None:
+        if record.version != expected_version:
+            raise HandoffConflictError(
+                "HANDOFF_VERSION_CONFLICT",
+                f"Version mismatch: expected {record.version}, got {expected_version}",
+            )
+
+    def _add_event(
+        self,
+        *,
+        ticket_id: uuid.UUID,
+        handoff_id: uuid.UUID,
+        actor_id: str,
+        actor_role: str,
+        event_type: str,
+        visibility: str,
+        content: str,
+        idempotency_key: str,
+        created_at: datetime,
+    ) -> None:
+        self._session.add(
+            TicketHandoffEventRecord(
+                ticket_id=ticket_id,
+                handoff_id=handoff_id,
+                actor_id=actor_id,
+                actor_role=actor_role,
+                event_type=event_type,
+                visibility=visibility,
+                content=content,
+                idempotency_key=idempotency_key,
+                created_at=created_at,
+            )
+        )
+
     async def claim(
         self,
         ticket_id: uuid.UUID,
@@ -192,17 +259,14 @@ class HandoffRepository:
         expected_version: int,
         idempotency_key: str,
     ) -> TicketHandoffRecord:
-        existing_event = await self.get_event_by_idempotency_key(ticket_id, idempotency_key)
-        if existing_event is not None:
-            if existing_event.actor_id != handler_id or existing_event.event_type != "claimed":
-                raise HandoffConflictError(
-                    "HANDOFF_CONFLICT",
-                    "Idempotency key was already used by another handoff action",
-                )
-            record = await self.get_by_ticket_id(ticket_id)
-            if record is None:
-                raise LookupError(f"handoff for ticket {ticket_id} not found")
-            return record
+        replayed = await self._replay_idempotent(
+            ticket_id,
+            idempotency_key=idempotency_key,
+            actor_id=handler_id,
+            allowed_event_types=("claimed",),
+        )
+        if replayed is not None:
+            return replayed
 
         now = datetime.now(UTC)
         stmt = (
@@ -222,26 +286,23 @@ class HandoffRepository:
             )
             .returning(TicketHandoffRecord.id)
         )
-        result = await self._session.execute(stmt)
-        claimed_id = result.scalar_one_or_none()
+        claimed_id = (await self._session.execute(stmt)).scalar_one_or_none()
         if claimed_id is None:
             raise HandoffConflictError(
                 "HANDOFF_CLAIM_CONFLICT",
                 "Ticket has already been claimed or its version has changed",
             )
 
-        self._session.add(
-            TicketHandoffEventRecord(
-                ticket_id=ticket_id,
-                handoff_id=claimed_id,
-                actor_id=handler_id,
-                actor_role="handler",
-                event_type="claimed",
-                visibility="public",
-                content=f"Handler {handler_id} claimed the ticket.",
-                idempotency_key=idempotency_key,
-                created_at=now,
-            )
+        self._add_event(
+            ticket_id=ticket_id,
+            handoff_id=claimed_id,
+            actor_id=handler_id,
+            actor_role="handler",
+            event_type="claimed",
+            visibility="public",
+            content=f"Handler {handler_id} claimed the ticket.",
+            idempotency_key=idempotency_key,
+            created_at=now,
         )
         await self._session.flush()
         record = await self.get_by_ticket_id(ticket_id)
@@ -262,27 +323,16 @@ class HandoffRepository:
         expected_version: int,
         idempotency_key: str,
     ) -> TicketHandoffRecord:
-        existing_event = await self.get_event_by_idempotency_key(ticket_id, idempotency_key)
-        if existing_event is not None:
-            if existing_event.actor_id != actor_id:
-                raise HandoffConflictError(
-                    "HANDOFF_CONFLICT",
-                    "Idempotency key was already used by another actor",
-                )
-            record = await self.get_by_ticket_id(ticket_id)
-            if record is None:
-                raise LookupError(f"handoff for ticket {ticket_id} not found")
-            return record
-
-        result = await self._session.execute(
-            select(TicketHandoffRecord)
-            .where(TicketHandoffRecord.ticket_id == ticket_id)
-            .with_for_update()
+        replayed = await self._replay_idempotent(
+            ticket_id,
+            idempotency_key=idempotency_key,
+            actor_id=actor_id,
+            conflict_message="Idempotency key was already used by another actor",
         )
-        record = result.scalar_one_or_none()
-        if record is None:
-            raise LookupError(f"handoff for ticket {ticket_id} not found")
+        if replayed is not None:
+            return replayed
 
+        record = await self._lock_handoff(ticket_id)
         if actor_role == "handler":
             if record.assignee_id != actor_id:
                 raise HandoffForbiddenError("Only the assigned handler can update this handoff")
@@ -311,28 +361,21 @@ class HandoffRepository:
             next_status = "in_progress"
             event_type = "message"
 
-        if record.version != expected_version:
-            raise HandoffConflictError(
-                "HANDOFF_VERSION_CONFLICT",
-                f"Version mismatch: expected {record.version}, got {expected_version}",
-            )
-
+        self._assert_version(record, expected_version)
         now = datetime.now(UTC)
         record.status = next_status
         record.version += 1
         record.updated_at = now
-        self._session.add(
-            TicketHandoffEventRecord(
-                ticket_id=ticket_id,
-                handoff_id=record.id,
-                actor_id=actor_id,
-                actor_role=actor_role,
-                event_type=event_type,
-                visibility=visibility,
-                content=redact_text(content, max_chars=2_000),
-                idempotency_key=idempotency_key,
-                created_at=now,
-            )
+        self._add_event(
+            ticket_id=ticket_id,
+            handoff_id=record.id,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            event_type=event_type,
+            visibility=visibility,
+            content=redact_text(content, max_chars=2_000),
+            idempotency_key=idempotency_key,
+            created_at=now,
         )
         await self._session.flush()
         return record
@@ -348,30 +391,16 @@ class HandoffRepository:
         expected_version: int,
         idempotency_key: str,
     ) -> TicketHandoffRecord:
-        existing_event = await self.get_event_by_idempotency_key(ticket_id, idempotency_key)
-        if existing_event is not None:
-            if (
-                existing_event.actor_id != handler_id
-                or existing_event.event_type != "resolution_submitted"
-            ):
-                raise HandoffConflictError(
-                    "HANDOFF_CONFLICT",
-                    "Idempotency key was already used by another handoff action",
-                )
-            record = await self.get_by_ticket_id(ticket_id)
-            if record is None:
-                raise LookupError(f"handoff for ticket {ticket_id} not found")
-            return record
-
-        result = await self._session.execute(
-            select(TicketHandoffRecord)
-            .where(TicketHandoffRecord.ticket_id == ticket_id)
-            .with_for_update()
+        replayed = await self._replay_idempotent(
+            ticket_id,
+            idempotency_key=idempotency_key,
+            actor_id=handler_id,
+            allowed_event_types=("resolution_submitted",),
         )
-        record = result.scalar_one_or_none()
-        if record is None:
-            raise LookupError(f"handoff for ticket {ticket_id} not found")
+        if replayed is not None:
+            return replayed
 
+        record = await self._lock_handoff(ticket_id)
         if record.assignee_id != handler_id:
             raise HandoffForbiddenError("Only the assigned handler can submit resolution")
         if record.status != "in_progress":
@@ -379,11 +408,7 @@ class HandoffRepository:
                 "HANDOFF_STATE_CONFLICT",
                 f"Cannot submit resolution while handoff is {record.status}",
             )
-        if record.version != expected_version:
-            raise HandoffConflictError(
-                "HANDOFF_VERSION_CONFLICT",
-                f"Version mismatch: expected {record.version}, got {expected_version}",
-            )
+        self._assert_version(record, expected_version)
 
         now = datetime.now(UTC)
         sanitized_summary = redact_text(summary, max_chars=4_000)
@@ -394,18 +419,16 @@ class HandoffRepository:
         record.resolved_at = now
         record.version += 1
         record.updated_at = now
-        self._session.add(
-            TicketHandoffEventRecord(
-                ticket_id=ticket_id,
-                handoff_id=record.id,
-                actor_id=handler_id,
-                actor_role="handler",
-                event_type="resolution_submitted",
-                visibility="public",
-                content=sanitized_summary[:2_000],
-                idempotency_key=idempotency_key,
-                created_at=now,
-            )
+        self._add_event(
+            ticket_id=ticket_id,
+            handoff_id=record.id,
+            actor_id=handler_id,
+            actor_role="handler",
+            event_type="resolution_submitted",
+            visibility="public",
+            content=sanitized_summary[:2_000],
+            idempotency_key=idempotency_key,
+            created_at=now,
         )
         await self._session.flush()
         return record
@@ -420,40 +443,22 @@ class HandoffRepository:
         expected_version: int,
         idempotency_key: str,
     ) -> TicketHandoffRecord:
-        existing_event = await self.get_event_by_idempotency_key(ticket_id, idempotency_key)
-        if existing_event is not None:
-            if existing_event.actor_id != requester_id or existing_event.event_type not in (
-                "confirmed",
-                "reopened",
-            ):
-                raise HandoffConflictError(
-                    "HANDOFF_CONFLICT",
-                    "Idempotency key was already used by another handoff action",
-                )
-            record = await self.get_by_ticket_id(ticket_id)
-            if record is None:
-                raise LookupError(f"handoff for ticket {ticket_id} not found")
-            return record
-
-        result = await self._session.execute(
-            select(TicketHandoffRecord)
-            .where(TicketHandoffRecord.ticket_id == ticket_id)
-            .with_for_update()
+        replayed = await self._replay_idempotent(
+            ticket_id,
+            idempotency_key=idempotency_key,
+            actor_id=requester_id,
+            allowed_event_types=("confirmed", "reopened"),
         )
-        record = result.scalar_one_or_none()
-        if record is None:
-            raise LookupError(f"handoff for ticket {ticket_id} not found")
+        if replayed is not None:
+            return replayed
 
+        record = await self._lock_handoff(ticket_id)
         if record.status != "pending_confirmation":
             raise HandoffConflictError(
                 "HANDOFF_STATE_CONFLICT",
                 f"Cannot {decision} while handoff is {record.status}",
             )
-        if record.version != expected_version:
-            raise HandoffConflictError(
-                "HANDOFF_VERSION_CONFLICT",
-                f"Version mismatch: expected {record.version}, got {expected_version}",
-            )
+        self._assert_version(record, expected_version)
 
         now = datetime.now(UTC)
         if decision == "confirm":
@@ -469,19 +474,16 @@ class HandoffRepository:
 
         record.version += 1
         record.updated_at = now
-        event_content = redact_text(comment, max_chars=2_000) if comment else default_content
-        self._session.add(
-            TicketHandoffEventRecord(
-                ticket_id=ticket_id,
-                handoff_id=record.id,
-                actor_id=requester_id,
-                actor_role="requester",
-                event_type=event_type,
-                visibility="public",
-                content=event_content,
-                idempotency_key=idempotency_key,
-                created_at=now,
-            )
+        self._add_event(
+            ticket_id=ticket_id,
+            handoff_id=record.id,
+            actor_id=requester_id,
+            actor_role="requester",
+            event_type=event_type,
+            visibility="public",
+            content=redact_text(comment, max_chars=2_000) if comment else default_content,
+            idempotency_key=idempotency_key,
+            created_at=now,
         )
         await self._session.flush()
         return record

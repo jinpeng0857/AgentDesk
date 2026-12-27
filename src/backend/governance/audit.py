@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agents.schemas import ToolOutcome
 from backend.db.repositories.audit import AuditRepository
@@ -100,3 +101,19 @@ class SqlAuditSink:
             latency_ms=attempt.latency_ms,
             retry_count=attempt.retry_count,
         )
+
+
+class SessionAuditSink:
+    """Persists each audit attempt in its own committed transaction.
+
+    Guarantees audit records survive even when a business write transaction
+    rolls back or times out.
+    """
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def record(self, attempt: ToolAttempt) -> None:
+        async with self._session_factory() as session:
+            await SqlAuditSink(AuditRepository(session)).record(attempt)
+            await session.commit()

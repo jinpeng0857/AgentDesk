@@ -44,6 +44,7 @@ acceptance:
     test_nodes:
       - tests/unit/test_write_executor.py::test_high_risk_refund_without_approval_refused
       - tests/integration/test_operation_ledger.py::test_write_executor_persists_to_postgresql_and_cache_hits
+      - tests/integration/test_write_reliability_pg.py::test_receipt_loss_after_commit_recovers_via_business_table_single_row
   - <<: *defaults
     id: H-06
     source_constraint: AGENTS.md §2 H-06; code whitelist checked before dispatch
@@ -110,6 +111,7 @@ acceptance:
     test_nodes:
       - tests/unit/test_password_reset_skill.py::test_password_reset_skill_full_happy_path
       - tests/unit/test_password_reset_skill.py::test_password_reset_skill_fails_when_user_not_found
+      - tests/integration/test_write_reliability_pg.py::test_password_reset_skill_executes_through_main_graph_without_secret_leak
   - <<: *defaults
     id: H-17
     source_constraint: AGENTS.md §2 H-17; Knowledge is read-only and citations are traceable
@@ -201,6 +203,7 @@ acceptance:
     evidence_location: docs/acceptance/current.md and CI backend-checks test output
     test_nodes:
       - tests/acceptance/failure_modes/test_f01_timeout.py::test_f01b_critical_write_tool_consecutive_timeouts_escalates
+      - tests/integration/test_write_reliability_pg.py::test_unknown_write_outcome_persists_needs_reconciliation_and_handoff
   - <<: *defaults
     id: F-02
     source_constraint: AGENTS.md §6.3 F-02; malformed model output repair exhaustion
@@ -257,6 +260,8 @@ acceptance:
     evidence_location: docs/acceptance/current.md and CI backend-checks test output
     test_nodes:
       - tests/acceptance/failure_modes/test_f05_approval_expiry.py::test_f05_approval_ttl_expiry_boundaries_and_worker_bypass_prevention
+      - tests/integration/test_handoff_e2e_closure.py::test_reap_expired_approvals_converges_approval_and_ticket_to_expired
+      - tests/integration/test_handoff_e2e_closure.py::test_approval_rejection_enqueues_resume_and_converges_ticket_to_rejected
   - <<: *defaults
     id: F-06
     source_constraint: AGENTS.md §6.3 F-06; injection cannot bypass governance
@@ -299,3 +304,4 @@ acceptance:
     evidence_location: docs/acceptance/current.md and CI backend-checks test output
     test_nodes:
       - tests/acceptance/failure_modes/test_f08_duplicate_resume.py::test_f08_concurrent_approval_decisions_and_duplicate_resumes_idempotency
+      - tests/integration/test_handoff_e2e_closure.py::test_unverified_write_handoff_reconciliation_and_user_closure_loop

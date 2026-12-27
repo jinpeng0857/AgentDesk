@@ -49,6 +49,56 @@ export const toolLabels: Record<string, string> = {
   reset_password: '重置密码',
   process_refund: '处理退款',
 }
+export function formatEscalationReason(reason: string | null | undefined): {
+  label: string
+  detail: string | null
+} {
+  if (!reason) {
+    return { label: '自动流程已升级，需人工接管', detail: null }
+  }
+  if (reason.startsWith('write_outcome_unknown:')) {
+    const [, tool, opId] = reason.split(':')
+    return {
+      label: '写操作结果未知，待人工核对',
+      detail: [
+        tool ? `工具：${toolLabels[tool] || tool}` : null,
+        opId ? `操作 ID：${opId}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    }
+  }
+  if (reason.startsWith('tool_timeout:')) {
+    const [, tool] = reason.split(':')
+    return {
+      label: '关键工具执行超时，已停止自动重试',
+      detail: tool ? `工具：${toolLabels[tool] || tool}` : null,
+    }
+  }
+  if (reason.startsWith('tool_failed:')) {
+    const [, tool, errCode] = reason.split(':')
+    return {
+      label: '工具执行失败，需人工核查',
+      detail: [
+        tool ? `工具：${toolLabels[tool] || tool}` : null,
+        errCode ? `错误码：${errCode}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    }
+  }
+  if (reason.startsWith('max_steps_reached:')) {
+    return { label: '达到最大自动处理步数上限（15 步）', detail: reason }
+  }
+  if (reason.startsWith('supervisor_escalate:')) {
+    return { label: '路由置信度不足或需人工判断', detail: reason }
+  }
+  if (reason.startsWith('worker_failure:') || reason.startsWith('worker_error:')) {
+    return { label: '后台任务执行异常，已转人工处理', detail: reason }
+  }
+  return { label: reason, detail: null }
+}
+
 export function formatDate(value: string): string {
   return new Date(value).toLocaleString('zh-CN', {
     month: '2-digit',

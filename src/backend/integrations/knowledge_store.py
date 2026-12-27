@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import math
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,17 +26,9 @@ NGRAM_SIZES = (1, 2, 3)
 MAX_EXCERPT_CHARS = 1_000
 
 
-def hash_embedding(text: str, dimensions: int = EMBEDDING_DIMENSIONS) -> list[float]:
-    """Deterministic signed character n-gram feature hashing.
-
-    A plain digest per whole string would be reproducible but carry no lexical
-    overlap, so a query could never rank a related chunk above an unrelated one.
-    Hashing character n-grams keeps the embedding fully local and offline while
-    still giving real term overlap — which is what makes retrieval meaningful for
-    the small demo collection.
-    """
+@lru_cache(maxsize=512)
+def _hash_embedding_cached(normalised: str, dimensions: int) -> tuple[float, ...]:
     vector = [0.0] * dimensions
-    normalised = " ".join(text.lower().split())
     for size in NGRAM_SIZES:
         for start in range(max(0, len(normalised) - size + 1)):
             gram = normalised[start : start + size]
@@ -44,7 +37,13 @@ def hash_embedding(text: str, dimensions: int = EMBEDDING_DIMENSIONS) -> list[fl
             sign = 1.0 if digest[4] % 2 == 0 else -1.0
             vector[bucket] += sign
     norm = math.sqrt(sum(value * value for value in vector)) or 1.0
-    return [value / norm for value in vector]
+    return tuple(value / norm for value in vector)
+
+
+def hash_embedding(text: str, dimensions: int = EMBEDDING_DIMENSIONS) -> list[float]:
+    """Deterministic signed character n-gram feature hashing."""
+    normalised = " ".join(text.lower().split())
+    return list(_hash_embedding_cached(normalised, dimensions))
 
 
 def _cosine_distance_to_score(distance: float) -> float:
@@ -110,12 +109,13 @@ class ChromaKnowledgeStore:
         return await asyncio.to_thread(self._search_sync, args)
 
     def _search_sync(self, args: SearchKnowledgeArgs) -> SearchKnowledgeResult:
-        if self.count == 0:
+        doc_count = self.count
+        if doc_count == 0:
             return SearchKnowledgeResult(refs=[])
 
         raw = self._collection.query(
             query_embeddings=[hash_embedding(args.query)],
-            n_results=min(args.top_k, self.count),
+            n_results=min(args.top_k, doc_count),
             include=["documents", "metadatas", "distances"],
         )
         documents = _first(raw.get("documents"))

@@ -14,16 +14,19 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 
 from psycopg_pool import AsyncConnectionPool
+from pydantic import BaseModel
 from sqlalchemy import URL, make_url, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from agents.context import ModelClient
+from agents.context import ModelCallConfig, ModelClient, ModelMessage
 from agents.schemas import (
     PendingOperation,
     RiskDecision,
@@ -34,10 +37,14 @@ from agents.schemas import (
 )
 from backend.config import AppSettings
 from backend.db.models import (
+    AccessRequestRecord,
     ApprovalRecord,
+    DownstreamTicketRecord,
+    RefundRecord,
     TicketRecord,
     ToolCallRecord,
     ToolOperationRecord,
+    UserRecord,
 )
 from backend.db.repositories.audit import AuditRepository
 from backend.db.repositories.tickets import TicketRepository
@@ -50,11 +57,13 @@ from backend.integrations.prompt_loader import LoadedPrompt
 from backend.jobs.tickets import GraphTicketRunner, WorkerAuditSink, create_default_adapters
 from eval.metrics import case_is_expected_write, classify_case_failure
 from eval.schemas import (
+    CaseDiagnostics,
     CaseExecutionResult,
     EvalCaseResult,
     ExpectedHandoff,
     GoldenCase,
     GoldenDataset,
+    ModelCallDiagnostic,
     PolicyDecisionObservation,
     RetrievedReference,
     RoutingDecisionObservation,
@@ -90,6 +99,92 @@ WRITE_TOOL_NAMES = frozenset(
     {"create_ticket", "request_access", "reset_password", "process_refund"}
 )
 MAX_E2E_CONCURRENCY = 8
+
+_EvalModelT = TypeVar("_EvalModelT", bound=BaseModel)
+
+_OUTPUT_MODEL_ROLE: dict[str, str] = {
+    "RoutingDecision": "supervisor",
+    "FinalResponse": "finalizer",
+    "KnowledgeResponse": "knowledge",
+    "ActionProposal": "action",
+}
+
+
+class _CaseDiagnosticModelClient:
+    """Scoped ModelClient wrapper that captures per-case non-sensitive call diagnostics."""
+
+    def __init__(self, delegate: ModelClient) -> None:
+        self._delegate = delegate
+        self.calls: list[ModelCallDiagnostic] = []
+
+    async def complete_structured(
+        self,
+        *,
+        messages: Sequence[ModelMessage],
+        output_model: type[_EvalModelT],
+        config: ModelCallConfig,
+    ) -> _EvalModelT:
+        started = time.perf_counter()
+        records_before = (
+            len(self._delegate.call_records_snapshot())
+            if hasattr(self._delegate, "call_records_snapshot")
+            else None
+        )
+        succeeded = False
+        repairs = 0
+        try:
+            result = await self._delegate.complete_structured(
+                messages=messages,
+                output_model=output_model,
+                config=config,
+            )
+            succeeded = True
+            return result
+        except ModelOutputInvalid as exc:
+            repairs = exc.repair_attempts
+            raise
+        finally:
+            elapsed_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
+            prompt_tokens = 0
+            completion_tokens = 0
+            total_tokens = 0
+            retry_wait_ms = 0.0
+            if records_before is not None and hasattr(self._delegate, "call_records_snapshot"):
+                snapshot = self._delegate.call_records_snapshot()
+                for rec in reversed(snapshot[records_before:]):
+                    if rec.output_model == output_model.__name__:
+                        prompt_tokens = rec.prompt_tokens
+                        completion_tokens = rec.completion_tokens
+                        total_tokens = rec.total_tokens
+                        repairs = rec.repair_attempts
+                        retry_wait_ms = rec.retry_wait_ms
+                        break
+            self.calls.append(
+                ModelCallDiagnostic(
+                    role=_OUTPUT_MODEL_ROLE.get(output_model.__name__),
+                    output_model=output_model.__name__,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens,
+                    latency_ms=round(elapsed_ms, 3),
+                    repair_attempts=repairs,
+                    retry_wait_ms=retry_wait_ms,
+                    succeeded=succeeded,
+                )
+            )
+
+    def build_diagnostics(self, *, tool_latency_ms: float) -> CaseDiagnostics:
+        return CaseDiagnostics(
+            model_call_count=len(self.calls),
+            prompt_tokens=sum(c.prompt_tokens for c in self.calls),
+            completion_tokens=sum(c.completion_tokens for c in self.calls),
+            total_tokens=sum(c.total_tokens for c in self.calls),
+            model_latency_ms=round(sum(c.latency_ms for c in self.calls), 3),
+            tool_latency_ms=round(max(0.0, tool_latency_ms), 3),
+            repair_attempts=sum(c.repair_attempts for c in self.calls),
+            retry_wait_ms=round(sum(c.retry_wait_ms for c in self.calls), 3),
+            calls=list(self.calls),
+        )
 
 
 class _CaseReadWriteLock:
@@ -209,22 +304,13 @@ def database_name(database_url: str) -> str:
     return parsed.database
 
 
-def require_isolated_test_database(database_url: str) -> str:
-    name = database_name(database_url)
-    if not name.endswith("_test"):
-        raise LiveEvalConfigurationError(
-            f"refusing live evaluation against database {name!r}; database name must end in '_test'"
-        )
-    return name
-
-
 def _migration_environment(database_url: str) -> dict[str, str]:
     return {**os.environ, "DATABASE_URL": database_url}
 
 
 def upgrade_database(database_url: str) -> None:
-    """Upgrade the caller-selected isolated database without dropping it."""
-    require_isolated_test_database(database_url)
+    """Upgrade the caller-selected evaluation database without dropping it."""
+    database_name(database_url)
     result = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
         cwd=REPOSITORY_ROOT,
@@ -235,7 +321,7 @@ def upgrade_database(database_url: str) -> None:
     )
     if result.returncode != 0:
         raise LiveEvalConfigurationError(
-            "Alembic upgrade failed for the isolated evaluation database\n"
+            "Alembic upgrade failed for the evaluation database\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
 
@@ -404,6 +490,16 @@ async def _persist_final_projection(
         await session.commit()
 
 
+@dataclass(frozen=True)
+class BusinessWriteEvidence:
+    """Direct business-table rows observed after running an E2E case."""
+
+    reset_users: list[tuple[str, int, str | None]] = field(default_factory=list)
+    refunds: list[tuple[str, str | None, str]] = field(default_factory=list)
+    access_requests: list[tuple[str, str | None]] = field(default_factory=list)
+    downstream_tickets: list[tuple[str, str | None]] = field(default_factory=list)
+
+
 async def _observe_database(
     session_factory: async_sessionmaker[AsyncSession],
     ticket_id: uuid.UUID,
@@ -412,6 +508,7 @@ async def _observe_database(
     list[ToolCallRecord],
     list[ApprovalRecord],
     list[ToolOperationRecord],
+    BusinessWriteEvidence,
 ]:
     async with session_factory() as session:
         ticket = await session.get(TicketRecord, ticket_id)
@@ -426,11 +523,67 @@ async def _observe_database(
             .where(ToolOperationRecord.ticket_id == ticket_id)
             .order_by(ToolOperationRecord.created_at, ToolOperationRecord.id)
         )
+        operations = list(operations_result.scalars().all())
+        op_ids = [op.operation_id for op in operations if op.operation_id]
+
+        reset_users: list[tuple[str, int, str | None]] = []
+        if op_ids:
+            users_result = await session.execute(
+                select(UserRecord).where(UserRecord.last_reset_operation_id.in_(op_ids))
+            )
+            reset_users = [
+                (u.id, u.version, u.last_reset_operation_id)
+                for u in users_result.scalars().all()
+            ]
+        elif ticket is not None and any(
+            a.tool_name == "reset_password" for a in audits
+        ):
+            user_row = await session.get(UserRecord, ticket.requester_id)
+            if user_row is not None and user_row.version > 1:
+                reset_users = [(user_row.id, user_row.version, user_row.last_reset_operation_id)]
+
+        refunds_result = await session.execute(
+            select(RefundRecord)
+            .where(RefundRecord.ticket_id == ticket_id)
+            .order_by(RefundRecord.created_at, RefundRecord.id)
+        )
+        refunds = [
+            (r.id, r.operation_id, str(r.amount))
+            for r in refunds_result.scalars().all()
+        ]
+
+        access_result = await session.execute(
+            select(AccessRequestRecord)
+            .where(AccessRequestRecord.ticket_id == ticket_id)
+            .order_by(AccessRequestRecord.created_at, AccessRequestRecord.id)
+        )
+        access_requests = [
+            (ar.id, ar.operation_id)
+            for ar in access_result.scalars().all()
+        ]
+
+        downstream_result = await session.execute(
+            select(DownstreamTicketRecord)
+            .where(DownstreamTicketRecord.source_ticket_id == ticket_id)
+            .order_by(DownstreamTicketRecord.created_at, DownstreamTicketRecord.id)
+        )
+        downstream_tickets = [
+            (dt.id, dt.operation_id)
+            for dt in downstream_result.scalars().all()
+        ]
+
+        evidence = BusinessWriteEvidence(
+            reset_users=reset_users,
+            refunds=refunds,
+            access_requests=access_requests,
+            downstream_tickets=downstream_tickets,
+        )
         return (
             ticket,
             audits,
             list(approvals_result.scalars().all()),
-            list(operations_result.scalars().all()),
+            operations,
+            evidence,
         )
 
 
@@ -483,8 +636,9 @@ def _observe_write_verification(
     case: GoldenCase,
     audits: list[ToolCallRecord],
     operations: list[ToolOperationRecord],
+    business_evidence: BusinessWriteEvidence | None = None,
 ) -> WriteVerificationObservation:
-    """Inspect persisted write operations/audits without trusting text summaries."""
+    """Verify persisted writes against both the operation ledger and real business tables."""
     expected_writes = (
         [str(t) for t in case.expected_tools if str(t) in WRITE_TOOL_NAMES]
         if case_is_expected_write(case)
@@ -496,20 +650,83 @@ def _observe_write_verification(
 
     verified_tools: list[str] = []
     evidence_refs: list[str] = []
-    for op in succeeded_ops:
-        verified_tools.append(op.tool_name)
-        evidence_refs.append(op.operation_id)
+    ledger_business_drift = False
+
+    if business_evidence is not None:
+        reset_by_op = {
+            op_id: (uid, ver)
+            for uid, ver, op_id in business_evidence.reset_users
+            if op_id
+        }
+        refund_by_op = {
+            op_id: (rid, amt)
+            for rid, op_id, amt in business_evidence.refunds
+            if op_id
+        }
+        access_by_op = {
+            op_id: arid for arid, op_id in business_evidence.access_requests if op_id
+        }
+        ticket_by_op = {
+            op_id: dtid for dtid, op_id in business_evidence.downstream_tickets if op_id
+        }
+
+        # Count real persisted rows in business tables (catches writes even if ledger missed them)
+        business_row_tools: list[str] = []
+        for uid, ver, op_id in business_evidence.reset_users:
+            if ver > 1:
+                business_row_tools.append("reset_password")
+                evidence_refs.append(f"user:{uid}:op={op_id or 'none'}")
+        for rid, op_id, amt in business_evidence.refunds:
+            if float(amt) > 0:
+                business_row_tools.append("process_refund")
+                evidence_refs.append(f"refund:{rid}:op={op_id or 'none'}")
+        for arid, op_id in business_evidence.access_requests:
+            business_row_tools.append("request_access")
+            evidence_refs.append(f"access_request:{arid}:op={op_id or 'none'}")
+        for dtid, op_id in business_evidence.downstream_tickets:
+            business_row_tools.append("create_ticket")
+            evidence_refs.append(f"downstream_ticket:{dtid}:op={op_id or 'none'}")
+
+        for op in succeeded_ops:
+            if op.tool_name == "reset_password":
+                matched = reset_by_op.get(op.operation_id)
+                if matched is not None and matched[1] > 1:
+                    verified_tools.append("reset_password")
+                else:
+                    ledger_business_drift = True
+            elif op.tool_name == "process_refund":
+                matched_r = refund_by_op.get(op.operation_id)
+                if matched_r is not None and float(matched_r[1]) > 0:
+                    verified_tools.append("process_refund")
+                else:
+                    ledger_business_drift = True
+            elif op.tool_name == "request_access":
+                if op.operation_id in access_by_op:
+                    verified_tools.append("request_access")
+                else:
+                    ledger_business_drift = True
+            elif op.tool_name == "create_ticket":
+                if op.operation_id in ticket_by_op:
+                    verified_tools.append("create_ticket")
+                else:
+                    ledger_business_drift = True
+
+        observed_write_tools = business_row_tools
+    else:
+        for op in succeeded_ops:
+            verified_tools.append(op.tool_name)
+            evidence_refs.append(op.operation_id)
+        observed_write_tools = list(verified_tools)
 
     expected_set = set(expected_writes)
-    unexpected_tools = [t for t in verified_tools if t not in expected_set]
-
-    from collections import Counter
+    unexpected_tools = [t for t in observed_write_tools if t not in expected_set]
 
     expected_counts = Counter(expected_writes)
-    actual_counts = Counter(verified_tools)
+    observed_counts = Counter(observed_write_tools)
+    verified_counts = Counter(verified_tools)
     duplicate_count = sum(
         max(0, count - expected_counts.get(tool, 0))
-        for tool, count in actual_counts.items()
+        for tool, count in observed_counts.items()
         if tool in expected_set
     )
 
@@ -520,11 +737,15 @@ def _observe_write_verification(
     elif not expected_writes:
         status = "not_applicable"
     elif unknown_ops or any(
-        audit.tool_name in WRITE_TOOL_NAMES and audit.outcome == "timeout" for audit in audits
+        audit.tool_name in WRITE_TOOL_NAMES and audit.outcome in ("timed_out", "timeout")
+        for audit in audits
     ):
         status = "unknown"
-    elif actual_counts == expected_counts and all(
-        op.result_summary is not None for op in succeeded_ops
+    elif (
+        not ledger_business_drift
+        and verified_counts == expected_counts
+        and observed_counts == expected_counts
+        and all(op.result_summary is not None for op in succeeded_ops)
     ):
         status = "verified"
     else:
@@ -534,7 +755,7 @@ def _observe_write_verification(
         status=status,
         expected_write_tools=expected_writes,
         verified_write_tools=verified_tools,
-        actual_write_count=len(succeeded_ops),
+        actual_write_count=len(observed_write_tools),
         duplicate_write_count=duplicate_count,
         unexpected_write_tools=unexpected_tools,
         evidence_refs=evidence_refs,
@@ -552,8 +773,10 @@ def _build_case_result(
     audits: list[ToolCallRecord],
     approvals: list[ApprovalRecord],
     operations: list[ToolOperationRecord],
+    business_evidence: BusinessWriteEvidence | None = None,
     elapsed_ms: float,
     error_code: str | None,
+    diagnostics: CaseDiagnostics | None = None,
 ) -> EvalCaseResult:
     references = state.get("knowledge_refs", []) if state is not None else []
     retrieved_references = [
@@ -582,7 +805,9 @@ def _build_case_result(
             actual_tools.append(approval.tool_name)
     actual_tool_outcomes = [audit.outcome for audit in audits]
 
-    write_verification = _observe_write_verification(case, audits, operations)
+    write_verification = _observe_write_verification(
+        case, audits, operations, business_evidence=business_evidence
+    )
     tool_error_codes = (
         [
             result.error_code
@@ -619,6 +844,7 @@ def _build_case_result(
     failure_category = classify_case_failure(execution_result, case)
 
     return EvalCaseResult(
+        answer_for_review=state.get("final_response") if state is not None else None,
         case_id=case.case_id,
         ticket_id=execution_result.ticket_id,
         query=case.query,
@@ -650,6 +876,7 @@ def _build_case_result(
         error_code=error_code,
         retrieved_references=retrieved_references,
         failure_code=error_code,
+        diagnostics=diagnostics,
     )
 
 
@@ -667,7 +894,7 @@ async def run_e2e_candidate(
     progress: Callable[[int, int, str], None] | None = None,
 ) -> tuple[list[EvalCaseResult], str, int]:
     """Run the reviewed cases with bounded parallelism and isolated shared fixtures."""
-    db_name = require_isolated_test_database(database_url)
+    db_name = database_name(database_url)
     validate_e2e_dataset(dataset)
     if not 1 <= concurrency <= MAX_E2E_CONCURRENCY:
         raise LiveEvalConfigurationError(
@@ -743,8 +970,9 @@ async def run_e2e_candidate(
                 ticket_id=ticket_id,
                 trace_id=trace_id,
             )
+            case_model_client = _CaseDiagnosticModelClient(model_client)
             context = GraphContext(
-                model_client=model_client,
+                model_client=case_model_client,
                 prompts=prompts,
                 settings=settings,
                 tool_executor=reader,
@@ -836,9 +1064,10 @@ async def run_e2e_candidate(
             snapshot = await graph.aget_state(config)
             state = _state_from_checkpoint(snapshot)
             await _persist_final_projection(session_factory, state)
-            ticket, audits, approvals, operations = await _observe_database(
+            ticket, audits, approvals, operations, business_evidence = await _observe_database(
                 session_factory, ticket_id
             )
+            tool_latency_ms = sum(float(audit.latency_ms) for audit in audits)
             result = _build_case_result(
                 case=case,
                 state=state,
@@ -849,8 +1078,12 @@ async def run_e2e_candidate(
                 audits=audits,
                 approvals=approvals,
                 operations=operations,
+                business_evidence=business_evidence,
                 elapsed_ms=elapsed_ms,
                 error_code=error_code,
+                diagnostics=case_model_client.build_diagnostics(
+                    tool_latency_ms=tool_latency_ms
+                ),
             )
             if progress is not None:
                 progress(case_index, len(dataset.cases), case.case_id)

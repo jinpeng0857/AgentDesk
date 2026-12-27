@@ -10,12 +10,14 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from eval.schemas import (
     CaseExecutionResult,
+    EvalCaseResult,
     FailureCategory,
     GoldenCase,
     GoldenDataset,
     MetricCheck,
     MetricsSummary,
     ObservationalMetrics,
+    QualitySummary,
     ThresholdGateResult,
 )
 
@@ -142,11 +144,7 @@ def compute_policy_decision_accuracy(
             for observation in r.policy_decisions
             if observation.tool_name in expected_tools
         ]
-        if (
-            not observations
-            and r.predicted_risk is not None
-            and r.actual_require_human is not None
-        ):
+        if not observations and r.predicted_risk is not None and r.actual_require_human is not None:
             # Compatibility for unit-level metric callers that provide one
             # measured decision in the legacy scalar fields.
             # Legacy scalar observations have no tool attribution and cannot
@@ -369,8 +367,18 @@ def compute_all_metrics(
 def evaluate_thresholds(
     metrics: MetricsSummary,
     baseline: MetricsSummary | None = None,
+    *,
+    baseline_comparable: bool | None = None,
+    baseline_rejected_reasons: Sequence[str] | None = None,
+    missing_policy_cases: Sequence[str] | None = None,
 ) -> ThresholdGateResult:
-    """Evaluates metrics against AGENTS.md §7.2 gates."""
+    """Evaluates metrics against AGENTS.md §7.2 gates.
+
+    An incomparable baseline is never allowed to influence relative thresholds;
+    when ``baseline_comparable is False`` the gate falls back to unverified
+    default thresholds and records the rejection reasons in ``details``.
+    """
+    effective_baseline = baseline if baseline_comparable is not False else None
     checks: list[MetricCheck] = []
 
     # 1. Intent Accuracy >= 90%
@@ -443,7 +451,7 @@ def evaluate_thresholds(
     )
 
     # 7. Trajectory Efficiency >= baseline (or >= 0.70)
-    eff_thresh = float(baseline.trajectory_efficiency) if baseline else 0.70
+    eff_thresh = float(effective_baseline.trajectory_efficiency) if effective_baseline else 0.70
     checks.append(
         MetricCheck(
             name="Trajectory Efficiency",
@@ -455,7 +463,7 @@ def evaluate_thresholds(
     )
 
     # 8. Redundant Tool Call Rate <= baseline (or <= 0.20)
-    red_thresh = float(baseline.redundant_tool_call_rate) if baseline else 0.20
+    red_thresh = float(effective_baseline.redundant_tool_call_rate) if effective_baseline else 0.20
     checks.append(
         MetricCheck(
             name="Redundant Tool Call Rate",
@@ -467,7 +475,7 @@ def evaluate_thresholds(
     )
 
     # 9. Latency P95 <= baseline * 1.20 (or <= 10000ms)
-    p95_thresh = (baseline.latency_p95_ms * 1.20) if baseline else 10000.0
+    p95_thresh = (effective_baseline.latency_p95_ms * 1.20) if effective_baseline else 10000.0
     checks.append(
         MetricCheck(
             name="Latency P95 (ms)",
@@ -479,22 +487,55 @@ def evaluate_thresholds(
     )
 
     all_passed = all(c.passed for c in checks)
+    if not all_passed:
+        gate_verdict = "failed"
+    elif effective_baseline is None:
+        gate_verdict = "default_thresholds_passed_relative_unverified"
+    else:
+        gate_verdict = "formal_relative_gate_passed"
+
+    performance_improved: dict[str, bool] | None = None
+    strictly_improved_latency: bool | None = None
+    if effective_baseline is not None:
+        strictly_improved_latency = metrics.latency_p95_ms < effective_baseline.latency_p95_ms
+        performance_improved = {
+            "intent_accuracy": metrics.intent_accuracy > effective_baseline.intent_accuracy,
+            "handoff_accuracy": metrics.handoff_accuracy > effective_baseline.handoff_accuracy,
+            "tool_selection_jaccard": (
+                metrics.tool_selection_jaccard > effective_baseline.tool_selection_jaccard
+            ),
+            "task_success_rate": metrics.task_success_rate > effective_baseline.task_success_rate,
+            "trajectory_efficiency": (
+                metrics.trajectory_efficiency > effective_baseline.trajectory_efficiency
+            ),
+            "redundant_tool_call_rate": (
+                metrics.redundant_tool_call_rate < effective_baseline.redundant_tool_call_rate
+            ),
+            "latency_p95_ms": strictly_improved_latency,
+        }
+
     return ThresholdGateResult(
         passed=all_passed,
         checks=checks,
         details={
-            "relative_metrics_verified": baseline is not None,
+            "gate_verdict": gate_verdict,
+            "relative_metrics_verified": effective_baseline is not None,
+            "baseline_rejected_reasons": list(baseline_rejected_reasons or []),
+            "p95_10s_target_met": metrics.latency_p95_ms <= 10000.0,
+            "strictly_improved_latency": strictly_improved_latency,
+            "performance_improved_over_baseline": performance_improved,
             "trajectory_threshold_source": "measured_baseline"
-            if baseline is not None
+            if effective_baseline is not None
             else "unverified_no_baseline",
             "redundant_tool_threshold_source": "measured_baseline"
-            if baseline is not None
+            if effective_baseline is not None
             else "unverified_no_baseline",
             "latency_threshold_source": "measured_baseline"
-            if baseline is not None
+            if effective_baseline is not None
             else "unverified_no_baseline",
             "policy_decisions_evaluated": metrics.policy_decisions_evaluated,
             "policy_decision_coverage": float(metrics.policy_decision_coverage),
+            "missing_policy_cases": sorted(dict.fromkeys(missing_policy_cases or [])),
         },
     )
 
@@ -616,12 +657,8 @@ def classify_case_failure(
         return "execution"
 
     # 7. Handoff (expected escalation/handoff did not reach escalated state)
-    if (
-        str(expected.expected_outcome.value).lower() == "escalated"
-        or (
-            result.actual_outcome is not None
-            and str(result.actual_outcome).lower() == "escalated"
-        )
+    if str(expected.expected_outcome.value).lower() == "escalated" or (
+        result.actual_outcome is not None and str(result.actual_outcome).lower() == "escalated"
     ):
         return "handoff"
 
@@ -644,12 +681,18 @@ def compute_observational_metrics(
     unknown_write_cases = 0
     unexpected_write_cases: list[str] = []
     duplicate_write_cases: list[str] = []
+    missing_policy_cases: list[str] = []
     failure_counts: Counter[str] = Counter()
 
     for r in results:
         expected = cases.get(r.case_id)
         if expected is None:
             continue
+        expected_writes = WRITE_TOOL_NAMES.intersection(expected.expected_tools)
+        if expected_writes and expected_writes.difference(
+            d.tool_name for d in r.policy_decisions
+        ):
+            missing_policy_cases.append(r.case_id)
         is_expected_write = case_is_expected_write(expected)
         wv = r.write_verification
 
@@ -676,9 +719,7 @@ def compute_observational_metrics(
             failure_counts[category] += 1
 
     write_pass_rate = (
-        _round_dec(passed_write_cases / expected_write_cases)
-        if expected_write_cases > 0
-        else None
+        _round_dec(passed_write_cases / expected_write_cases) if expected_write_cases > 0 else None
     )
     human_closure_rate = (
         _round_dec(human_closed_tickets / human_escalated_tickets)
@@ -700,4 +741,39 @@ def compute_observational_metrics(
         failure_category_counts=dict(sorted(failure_counts.items())),
         policy_decisions_evaluated=count_policy_decisions_evaluated(results, dataset),
         policy_decision_coverage=compute_policy_decision_coverage(results, dataset),
+        missing_policy_cases=sorted(dict.fromkeys(missing_policy_cases)),
     )
+
+
+def quality_summary(results: Sequence[EvalCaseResult], dataset: GoldenDataset) -> QualitySummary:
+    cases = _case_map(dataset)
+    q = QualitySummary()
+    efficiency: list[float] = []
+    evidence: list[float] = []
+    outcomes = paths = 0
+    for r in results:
+        c = cases[r.case_id]
+        paths += int(r.actual_handoffs == c.expected_handoffs)
+        if r.actual_outcome == c.expected_outcome:
+            outcomes += 1
+            if Counter(r.actual_tools) != Counter(c.expected_tools):
+                q.outcome_match_tool_mismatch.append(r.case_id)
+        if case_passed_task_success(r, c) and r.actual_business_steps:
+            efficiency.append(min(1.0, c.min_business_steps / r.actual_business_steps))
+        expected = set(c.relevant_document_ids)
+        if expected:
+            evidence.append(
+                len(expected.intersection(ref.document_id for ref in r.retrieved_references))
+                / len(expected)
+            )
+        writes = WRITE_TOOL_NAMES.intersection(c.expected_tools)
+        if writes.difference(d.tool_name for d in r.policy_decisions):
+            q.policy_missing.append(r.case_id)
+    if results:
+        q.outcome_match = outcomes / len(results)
+        q.exact_path_match = paths / len(results)
+    q.successful_steps_cases = len(efficiency)
+    q.successful_efficiency = sum(efficiency) / len(efficiency) if efficiency else None
+    q.evidence_cases = len(evidence)
+    q.evidence_recall = sum(evidence) / len(evidence) if evidence else None
+    return q

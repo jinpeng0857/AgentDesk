@@ -76,8 +76,8 @@ def test_prompt_version_changes_are_reported_but_comparison_remains_comparable(
                 "run_id": "live-model-baseline-001",
                 "dataset_version": "1.0.0",
                 "stage": "e2e-candidate",
-                "model": "qwen3:8b",
-                "base_url_id": "http://localhost:11434/v1",
+                "model": "gpt-4o-mini",
+                "base_url_id": "https://api.openai.com/v1",
                 "prompt_versions": {"action": "1.0.0", "supervisor": "1.0.0"},
             }
         ),
@@ -90,10 +90,10 @@ def test_prompt_version_changes_are_reported_but_comparison_remains_comparable(
         dataset_version="1.0.0",
         dataset_level="full",
         dataset_review_status="reviewed",
-        model="qwen3:8b",
+        model="gpt-4o-mini",
         model_seed=42,
         model_think=None,
-        base_url_id="http://localhost:11434/v1",
+        base_url_id="https://api.openai.com/v1",
         prompt_versions={"action": "1.0.1", "supervisor": "1.0.0"},
         git_sha="0" * 40,
         worktree_clean=False,
@@ -103,7 +103,7 @@ def test_prompt_version_changes_are_reported_but_comparison_remains_comparable(
         cases=[],
         intent_match_count=0,
         failure_counts={},
-        cost_basis="local_ollama_no_provider_billing",
+        cost_basis="openai_compatible_api_usage_reported",
         interpretation="candidate",
     )
 
@@ -113,14 +113,15 @@ def test_prompt_version_changes_are_reported_but_comparison_remains_comparable(
     assert comparison_is_comparable(comparison)
 
 
-def test_local_ollama_aliases_have_the_same_endpoint_identity() -> None:
-    assert host_label("http://localhost:11434/v1") == "http://local-ollama:11434/v1"
-    assert host_label("http://host.docker.internal:11434/v1") == (
-        "http://local-ollama:11434/v1"
+def test_host_label_preserves_standard_openai_compatible_endpoints() -> None:
+    assert host_label("https://api.openai.com/v1/") == "https://api.openai.com/v1"
+    assert host_label("https://api.deepseek.com/v1?api_key=secret") == (
+        "https://api.deepseek.com/v1"
     )
+    assert host_label("http://localhost:8000/v1") == "http://localhost:8000/v1"
 
 
-def test_comparison_normalizes_local_ollama_aliases(tmp_path: Path) -> None:
+def test_comparison_rejects_mismatched_endpoints(tmp_path: Path) -> None:
     baseline_path = tmp_path / "baseline.json"
     baseline_path.write_text(
         json.dumps(
@@ -128,8 +129,8 @@ def test_comparison_normalizes_local_ollama_aliases(tmp_path: Path) -> None:
                 "run_id": "live-model-baseline-001",
                 "dataset_version": "1.0.0",
                 "stage": "model-baseline",
-                "model": "qwen3:8b",
-                "base_url_id": "http://localhost:11434/v1",
+                "model": "gpt-4o-mini",
+                "base_url_id": "https://api.openai.com/v1",
                 "prompt_versions": {"supervisor": "1.0.1"},
             }
         ),
@@ -142,10 +143,10 @@ def test_comparison_normalizes_local_ollama_aliases(tmp_path: Path) -> None:
         dataset_version="1.0.0",
         dataset_level="full",
         dataset_review_status="reviewed",
-        model="qwen3:8b",
+        model="gpt-4o-mini",
         model_seed=42,
-        model_think=False,
-        base_url_id="http://host.docker.internal:11434/v1",
+        model_think=None,
+        base_url_id="https://api.deepseek.com/v1",
         prompt_versions={"supervisor": "1.0.5"},
         git_sha="0" * 40,
         worktree_clean=False,
@@ -155,11 +156,11 @@ def test_comparison_normalizes_local_ollama_aliases(tmp_path: Path) -> None:
         cases=[],
         intent_match_count=0,
         failure_counts={},
-        cost_basis="local_ollama_no_provider_billing",
+        cost_basis="openai_compatible_api_usage_reported",
         interpretation="candidate",
     )
 
     comparison = compare_with(baseline_path, artifact)
 
-    assert comparison.matched_base_url_id is True
-    assert comparison_is_comparable(comparison)
+    assert comparison.matched_base_url_id is False
+    assert not comparison_is_comparable(comparison)

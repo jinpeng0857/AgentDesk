@@ -10,6 +10,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from agents.schemas import Intent, RiskLevel, TicketStatus
 from tools.schemas import ToolName
 
+METRICS_VERSION = "1.1.0"
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -137,10 +139,40 @@ class CaseExecutionResult(StrictModel):
     error_code: str | None = None
 
 
+class QualitySummary(StrictModel):
+    outcome_match: float | None = None
+    exact_path_match: float | None = None
+    successful_efficiency: float | None = None
+    successful_steps_cases: int = 0
+    evidence_recall: float | None = None
+    evidence_cases: int = 0
+    policy_missing: list[str] = Field(default_factory=list)
+    outcome_match_tool_mismatch: list[str] = Field(default_factory=list)
+    judge_model: str | None = None
+    judge_version: str | None = None
+    reviewed: int = 0
+    missing: int = 0
+    errors: int = 0
+    grounded_cases: int = 0
+    correctness: float | None = None
+    completeness: float | None = None
+    faithfulness: float | None = None
+    judge_tokens: int | None = None
+    judge_calls: int = 0
+
+
+class Verdict(StrictModel):
+    correctness: int = Field(strict=True, ge=0, le=4)
+    completeness: int = Field(strict=True, ge=0, le=4)
+    faithfulness: int | None = Field(strict=True, ge=0, le=4)
+    issue: Literal["none", "wrong_fact", "omission", "unsupported", "status_conflict", "irrelevant"]
+
+
 class ObservationalMetrics(StrictModel):
     """Independent observational metrics; does not replace formal ThresholdGateResult."""
 
     version: Literal["1.0.0"] = "1.0.0"
+    quality: QualitySummary | None = None
     write_verification_pass_rate: Decimal | None = None
     write_verification_passed_cases: int = Field(default=0, ge=0)
     write_verification_expected_cases: int = Field(default=0, ge=0)
@@ -154,6 +186,7 @@ class ObservationalMetrics(StrictModel):
     failure_category_counts: dict[str, int] = Field(default_factory=dict)
     policy_decisions_evaluated: int = Field(default=0, ge=0)
     policy_decision_coverage: Decimal = Decimal("0.0000")
+    missing_policy_cases: list[str] = Field(default_factory=list)
 
 
 class CaseRegressionItem(StrictModel):
@@ -210,7 +243,49 @@ class ThresholdGateResult(StrictModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class ModelCallDiagnostic(StrictModel):
+    """Per-call timing and token statistics; never stores prompt or reply text."""
+
+    role: str | None = None
+    output_model: str
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    repair_attempts: int = Field(default=0, ge=0)
+    retry_wait_ms: float = Field(default=0.0, ge=0.0)
+    succeeded: bool = True
+
+
+class CaseDiagnostics(StrictModel):
+    """Non-sensitive per-case performance breakdown for latency/token profiling."""
+
+    model_call_count: int = Field(default=0, ge=0)
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    model_latency_ms: float = Field(default=0.0, ge=0.0)
+    tool_latency_ms: float = Field(default=0.0, ge=0.0)
+    repair_attempts: int = Field(default=0, ge=0)
+    retry_wait_ms: float = Field(default=0.0, ge=0.0)
+    calls: list[ModelCallDiagnostic] = Field(default_factory=list)
+
+
+class ReproducibilityMetadata(StrictModel):
+    """Non-sensitive environment and configuration fingerprint for reproducible evals."""
+
+    dataset_content_sha256: str
+    metrics_version: str = METRICS_VERSION
+    database_revision: str | None = None
+    inference_params: dict[str, Any] = Field(default_factory=dict)
+    hardware_label: str | None = None
+    fixtures_reset_verified: bool = False
+
+
 class EvalCaseResult(CaseExecutionResult):
+    answer_for_review: str | None = Field(default=None, exclude=True, repr=False)
+    review_status: Literal["disabled", "missing", "error", "scored"] = "disabled"
+    verdict: Verdict | None = None
     query: str
     expected_intent: Intent
     expected_handoffs: list[ExpectedHandoff]
@@ -223,6 +298,7 @@ class EvalCaseResult(CaseExecutionResult):
     graph_step_count: int | None = Field(default=None, ge=0)
     retrieved_references: list[RetrievedReference] = Field(default_factory=list)
     failure_code: str | None = None
+    diagnostics: CaseDiagnostics | None = None
 
 
 class ComparisonResult(StrictModel):
@@ -232,7 +308,22 @@ class ComparisonResult(StrictModel):
     matched_stage: bool
     matched_model: bool
     matched_base_url_id: bool
+    matched_mode: bool = True
+    matched_dataset_content_sha256: bool = True
+    matched_inference_params: bool = True
+    matched_concurrency: bool = True
+    matched_metrics_version: bool = True
+    baseline_reviewed: bool | None = None
+    comparability_reasons: list[str] = Field(default_factory=list)
     prompt_version_differences: dict[str, str] = Field(default_factory=dict)
+
+
+class TokenUsageSummary(StrictModel):
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    call_count: int = Field(default=0, ge=0)
+    usage_reported_calls: int = Field(default=0, ge=0)
 
 
 class EvalArtifact(StrictModel):
@@ -243,6 +334,9 @@ class EvalArtifact(StrictModel):
     dataset_version: str
     dataset_level: str
     dataset_review_status: str
+    dataset_content_sha256: str | None = None
+    metrics_version: str = METRICS_VERSION
+    reviewed_baseline: bool = False
     model: str
     model_seed: int = Field(default=42, ge=0)
     model_think: bool | None = None
@@ -268,4 +362,6 @@ class EvalArtifact(StrictModel):
         Field(ge=Decimal("0"), max_digits=12, decimal_places=6),
     ] = Decimal("0")
     cost_basis: str
+    token_usage: TokenUsageSummary | None = None
+    reproducibility: ReproducibilityMetadata | None = None
     interpretation: str

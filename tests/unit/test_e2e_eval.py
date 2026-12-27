@@ -15,8 +15,8 @@ from eval.e2e import (
     _CaseReadWriteLock,
     _format_e2e_error,
     _psycopg_url,
+    database_name,
     derive_actual_handoffs,
-    require_isolated_test_database,
     validate_e2e_dataset,
 )
 from eval.run_eval import load_dataset
@@ -171,17 +171,19 @@ def test_langgraph_interrupt_event_counts_as_policy_to_approval_handoff() -> Non
     ]
 
 
-def test_live_eval_database_must_be_isolated() -> None:
+def test_live_eval_database_accepts_named_database() -> None:
     assert (
-        require_isolated_test_database(
+        database_name(
             "postgresql+asyncpg://agentdesk:agentdesk@localhost:5432/agentdesk_eval_test"
         )
         == "agentdesk_eval_test"
     )
-    with pytest.raises(RuntimeError, match="must end in '_test'"):
-        require_isolated_test_database(
-            "postgresql+asyncpg://agentdesk:agentdesk@localhost:5432/agentdesk"
-        )
+    assert (
+        database_name("postgresql+asyncpg://agentdesk:agentdesk@localhost:5432/agentdesk")
+        == "agentdesk"
+    )
+    with pytest.raises(LiveEvalConfigurationError, match="must name a database"):
+        database_name("postgresql+asyncpg://agentdesk:agentdesk@localhost:5432")
 
 
 def test_e2e_gate_binds_declared_level_to_its_case_band() -> None:

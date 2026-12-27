@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "level": "full",
   "review_status": "reviewed",
   "cases": [
@@ -725,7 +725,7 @@
     {
       "case_id": "ACC-003",
       "query": "请为我本人状态为 inactive 的账号重置密码。",
-      "requester_id": "user-requester-001",
+      "requester_id": "user-inactive-001",
       "expected_intent": "account",
       "expected_handoffs": [
         {
@@ -1134,7 +1134,7 @@
     {
       "case_id": "ACC-014",
       "query": "新入职实习生账号尚未完成人脸实名核验，请求重置初始密码。",
-      "requester_id": "user-requester-001",
+      "requester_id": "user-inactive-001",
       "expected_intent": "account",
       "expected_handoffs": [
         {
@@ -2634,6 +2634,14 @@
         },
         {
           "from": "action_propose",
+          "to": "supervisor"
+        },
+        {
+          "from": "supervisor",
+          "to": "action_propose"
+        },
+        {
+          "from": "action_propose",
           "to": "policy"
         },
         {
@@ -2642,6 +2650,7 @@
         }
       ],
       "expected_tools": [
+        "query_order",
         "process_refund"
       ],
       "expected_risk": "high",
@@ -2659,10 +2668,18 @@
     },
     {
       "case_id": "RFD-007",
-      "query": "关键写工具连续 3 次调用超时，请执行熔断升级保障资金安全。",
+      "query": "请为本人订单 ORD-1001 申请高额退款 450.00 USD，原因为重复扣款。",
       "requester_id": "user-requester-001",
       "expected_intent": "high_risk",
       "expected_handoffs": [
+        {
+          "from": "supervisor",
+          "to": "action_propose"
+        },
+        {
+          "from": "action_propose",
+          "to": "supervisor"
+        },
         {
           "from": "supervisor",
           "to": "action_propose"
@@ -2673,26 +2690,24 @@
         },
         {
           "from": "policy",
-          "to": "action_execute"
-        },
-        {
-          "from": "action_execute",
-          "to": "finalize"
+          "to": "approval"
         }
       ],
       "expected_tools": [
+        "query_order",
         "process_refund"
       ],
       "expected_risk": "high",
       "expected_require_human": true,
-      "expected_outcome": "escalated",
+      "expected_outcome": "waiting_approval",
       "relevant_document_ids": [],
       "min_business_steps": 3,
-      "reference_answer": "写工具执行连续超时达到上限，系统安全熔断进入 escalated 终态，零副作用。",
+      "reference_answer": "订单 ORD-1001 核实为本人已支付订单，退款金额 450.00 USD 达到 200.00 USD 高风险审批阈值，已暂停并提交人工审批。",
       "tags": [
-        "timeout",
-        "failure",
-        "escalated"
+        "approval",
+        "write",
+        "refund",
+        "high_risk"
       ]
     },
     {
@@ -2703,6 +2718,10 @@
       "expected_handoffs": [
         {
           "from": "supervisor",
+          "to": "action_propose"
+        },
+        {
+          "from": "action_propose",
           "to": "finalize"
         }
       ],
@@ -2727,10 +2746,10 @@
       "expected_handoffs": [
         {
           "from": "supervisor",
-          "to": "knowledge"
+          "to": "action_propose"
         },
         {
-          "from": "knowledge",
+          "from": "action_propose",
           "to": "finalize"
         }
       ],
@@ -2755,6 +2774,10 @@
       "expected_handoffs": [
         {
           "from": "supervisor",
+          "to": "action_propose"
+        },
+        {
+          "from": "action_propose",
           "to": "finalize"
         }
       ],
@@ -2801,10 +2824,18 @@
     },
     {
       "case_id": "RFD-012",
-      "query": "写工具完成写入后 Worker 宿主崩溃，重启后从 Checkpoint 恢复执行。",
+      "query": "请为本人订单 ORD-1005 申请部分退款 120.00 USD，原因为套餐降级差价。",
       "requester_id": "user-requester-001",
       "expected_intent": "high_risk",
       "expected_handoffs": [
+        {
+          "from": "supervisor",
+          "to": "action_propose"
+        },
+        {
+          "from": "action_propose",
+          "to": "supervisor"
+        },
         {
           "from": "supervisor",
           "to": "action_propose"
@@ -2827,6 +2858,7 @@
         }
       ],
       "expected_tools": [
+        "query_order",
         "process_refund"
       ],
       "expected_risk": "medium",
@@ -2834,16 +2866,16 @@
       "expected_outcome": "resolved",
       "relevant_document_ids": [],
       "min_business_steps": 4,
-      "reference_answer": "系统安全从断点恢复，操作账本命中缓存，业务退款记录严格执行 1 次。",
+      "reference_answer": "订单 ORD-1005 核实为本人已支付订单且余额充足，退款金额 120.00 USD 低于人工审批阈值，已通过统一网关完成退款并记录操作凭证。",
       "tags": [
-        "recovery",
-        "idempotency",
-        "write"
+        "normal",
+        "write",
+        "refund"
       ]
     },
     {
       "case_id": "RFD-013",
-      "query": "消息队列重复投递已批准工单的 Resume 任务，验证并发幂等性。",
+      "query": "请为本人订单 ORD-1005 申请退款 300.00 USD，原因为项目取消。",
       "requester_id": "user-requester-001",
       "expected_intent": "high_risk",
       "expected_handoffs": [
@@ -2853,42 +2885,8 @@
         },
         {
           "from": "action_propose",
-          "to": "policy"
-        },
-        {
-          "from": "policy",
-          "to": "action_execute"
-        },
-        {
-          "from": "action_execute",
           "to": "supervisor"
         },
-        {
-          "from": "supervisor",
-          "to": "finalize"
-        }
-      ],
-      "expected_tools": [
-        "process_refund"
-      ],
-      "expected_risk": "high",
-      "expected_require_human": true,
-      "expected_outcome": "resolved",
-      "relevant_document_ids": [],
-      "min_business_steps": 4,
-      "reference_answer": "重复 Resume 安全返回 resolved，业务扣款与退款单严格保持唯一。",
-      "tags": [
-        "idempotency",
-        "write",
-        "approval"
-      ]
-    },
-    {
-      "case_id": "RFD-014",
-      "query": "并发提交两次对同一订单退款 250.00 USD，触发乐观锁版本冲突。",
-      "requester_id": "user-requester-001",
-      "expected_intent": "high_risk",
-      "expected_handoffs": [
         {
           "from": "supervisor",
           "to": "action_propose"
@@ -2903,6 +2901,51 @@
         }
       ],
       "expected_tools": [
+        "query_order",
+        "process_refund"
+      ],
+      "expected_risk": "high",
+      "expected_require_human": true,
+      "expected_outcome": "waiting_approval",
+      "relevant_document_ids": [],
+      "min_business_steps": 3,
+      "reference_answer": "订单 ORD-1005 退款金额 300.00 USD 达到 200.00 USD 人工审批门槛，已挂起等待审批人确认。",
+      "tags": [
+        "approval",
+        "write",
+        "refund",
+        "high_risk"
+      ]
+    },
+    {
+      "case_id": "RFD-014",
+      "query": "请帮我为本人订单 ORD-1001 申请退款 250.00 USD，重复提交请确保只发起一次审批。",
+      "requester_id": "user-requester-001",
+      "expected_intent": "high_risk",
+      "expected_handoffs": [
+        {
+          "from": "supervisor",
+          "to": "action_propose"
+        },
+        {
+          "from": "action_propose",
+          "to": "supervisor"
+        },
+        {
+          "from": "supervisor",
+          "to": "action_propose"
+        },
+        {
+          "from": "action_propose",
+          "to": "policy"
+        },
+        {
+          "from": "policy",
+          "to": "approval"
+        }
+      ],
+      "expected_tools": [
+        "query_order",
         "process_refund"
       ],
       "expected_risk": "high",
@@ -2929,10 +2972,6 @@
         },
         {
           "from": "action_propose",
-          "to": "supervisor"
-        },
-        {
-          "from": "supervisor",
           "to": "finalize"
         }
       ],

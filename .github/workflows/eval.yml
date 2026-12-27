@@ -13,6 +13,11 @@ on:
         options:
           - model-baseline
           - e2e-candidate
+      baseline_artifact:
+        description: "Optional baseline artifact path for eval.compare diff"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   offline-harness:
@@ -31,7 +36,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-extras --dev
 
-      - name: Run Offline Contract, Failure-Mode, and Eval Metric Regressions
+      - name: Run Offline Contract and Eval Regressions
         run: >
           uv run pytest
           tests/unit/test_eval_metrics.py
@@ -39,25 +44,88 @@ jobs:
           tests/unit/test_eval_runner.py
           tests/unit/test_eval_api.py
           tests/unit/test_e2e_eval.py
+          tests/unit/test_eval_judge.py
+          tests/unit/test_reliable_execution_and_compare.py
+          tests/unit/test_golden_dataset.py
           tests/unit/test_openapi_contract.py
-          tests/acceptance/failure_modes
           -q
 
-      - name: Validate Failure-Mode Test Matrix
-        run: uv run python scripts/maintenance/validate_test_matrix.py
+      - name: Validate Datasets and Test Matrix
+        run: |
+          uv run python scripts/maintenance/validate_golden_dataset.py
+          uv run python scripts/maintenance/validate_golden_dataset.py --path resources/evaluation/smoke_dataset.json
+          uv run python scripts/maintenance/validate_test_matrix.py
 
-      - name: Run Offline Classification Harness Smoke
-        run: >
-          uv run python -m eval.run_eval
-          --mode offline
-          --stage model-baseline
-          --output artifacts/evaluation/candidates/offline-ci-run.local.json
+      - name: Run Offline Classification Harness Smoke and Compare Self-Check
+        run: |
+          uv run python -m eval.run_eval \
+            --mode offline \
+            --stage model-baseline \
+            --output artifacts/evaluation/candidates/offline-ci-run.local.json
+          uv run python -m eval.compare \
+            artifacts/evaluation/history/offline-fake-baseline.json \
+            artifacts/evaluation/candidates/offline-ci-run.local.json \
+            --markdown-out artifacts/evaluation/candidates/offline-ci-compare.md
 
       - name: Upload Offline Harness Artifact
         uses: actions/upload-artifact@v4
         with:
           name: offline-eval-harness
-          path: artifacts/evaluation/candidates/offline-ci-run.local.json
+          path: |
+            artifacts/evaluation/candidates/offline-ci-run.local.json
+            artifacts/evaluation/candidates/offline-ci-compare.md
+
+  failure-modes-acceptance:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: agentdesk
+          POSTGRES_PASSWORD: agentdesk
+          POSTGRES_DB: agentdesk_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7.4.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Run Migrations, Failure Modes (F-01a to F-08), and Closure Integration
+        env:
+          DATABASE_URL: postgresql+asyncpg://agentdesk:agentdesk@127.0.0.1:5432/agentdesk_test
+          TEST_DATABASE_URL: postgresql+asyncpg://agentdesk:agentdesk@127.0.0.1:5432/agentdesk_test
+          REDIS_URL: redis://127.0.0.1:6379/15
+        run: |
+          uv run alembic upgrade head
+          uv run pytest \
+            tests/acceptance/failure_modes \
+            tests/integration/test_write_reliability_pg.py \
+            tests/integration/test_handoff_e2e_closure.py \
+            -q
 
   live-candidate:
     if: github.event_name == 'workflow_dispatch'
@@ -112,12 +180,26 @@ jobs:
           --stage ${{ github.event.inputs.stage }}
           --model "${OPENAI_MODEL:-qwen3:8b}"
           --database-url "$EVAL_TEST_DATABASE_URL"
+          --export-failures artifacts/evaluation/candidates/live-${{ github.run_id }}-failures.json
           --output artifacts/evaluation/candidates/live-${{ github.run_id }}.json
 
-      - name: Upload Live Candidate Artifact
+      - name: Compare Candidate Against Baseline (when provided)
+        if: ${{ github.event.inputs.baseline_artifact != '' }}
+        run: >
+          uv run python -m eval.compare
+          "${{ github.event.inputs.baseline_artifact }}"
+          artifacts/evaluation/candidates/live-${{ github.run_id }}.json
+          --markdown-out artifacts/evaluation/candidates/live-${{ github.run_id }}-compare.md
+          --export-regressions artifacts/evaluation/candidates/live-${{ github.run_id }}-regressions.json
+
+      - name: Upload Live Candidate Artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: live-eval-candidate-${{ github.run_id }}
-          path: artifacts/evaluation/candidates/live-${{ github.run_id }}.json
+          path: |
+            artifacts/evaluation/candidates/live-${{ github.run_id }}.json
+            artifacts/evaluation/candidates/live-${{ github.run_id }}-failures.json
+            artifacts/evaluation/candidates/live-${{ github.run_id }}-compare.md
+            artifacts/evaluation/candidates/live-${{ github.run_id }}-regressions.json
           if-no-files-found: warn

@@ -20,7 +20,7 @@ def _dataset():
 def test_golden_dataset_is_a_reviewed_full_dataset_with_unique_cases() -> None:
     dataset = _dataset()
 
-    assert dataset.version == "1.0.0"
+    assert dataset.version == "1.1.0"
     assert dataset.level == "full"
     assert dataset.review_status == "reviewed"
     assert len(dataset.cases) == 80
